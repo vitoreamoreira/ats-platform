@@ -1,0 +1,89 @@
+\documentclass[a4paper,VAR_FONT_SIZE]{article}
+
+\usepackage{latexsym}
+\usepackage[a4paper, VAR_GEOMETRY_MARGINS]{geometry}
+\usepackage{titlesec}
+\usepackage{marvosym}
+\usepackage{xcolor}
+\usepackage{verbatim}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+\usepackage[english]{babel}
+\usepackage{tabularx}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{iftex}
+\ifpdftex
+  \input{glyphtounicode}
+  \pdfgentounicode=1
+\fi
+
+\pagestyle{empty}
+
+\definecolor{navyblue}{RGB}{16, 54, 102}
+
+\urlstyle{same}
+\raggedbottom
+\raggedright
+\setlength{\tabcolsep}{0in}
+
+\begin{document}
+
+% HEADER
+\begin{center}
+    {\Huge \textbf{\color{navyblue}VAR_CANDIDATE_NAME}} \\ \vspace{1pt}
+    \small VAR_CANDIDATE_PHONE $|$ \href{mailto:VAR_CANDIDATE_EMAIL}{VAR_CANDIDATE_EMAIL} $|$ \textbf{VAR_CANDIDATE_LOCATION} \\
+    \href{VAR_CANDIDATE_LINKEDIN_URL}{VAR_CANDIDATE_LINKEDIN_LABEL} $|$ \href{VAR_CANDIDATE_GITHUB_URL}{VAR_CANDIDATE_GITHUB_LABEL}
+\end{center}
+
+\vspace{VAR_CL_SPACE_LG}
+
+% RECIPIENT & DATE
+\small{
+\textbf{\color{navyblue}Date:} \today \\
+\textbf{\color{navyblue}To:} {VAR_HIRING_TEAM} \\
+\textbf{\color{navyblue}Company:} {VAR_COMPANY_NAME} \\
+\textbf{\color{navyblue}Role:} {VAR_JOB_TITLE}
+}
+
+\vspace{VAR_CL_SPACE_LG}
+
+% SALUTATION
+\small{Dear {VAR_SALUTATION_TARGET},}
+
+\vspace{VAR_CL_SPACE_MD}
+
+% BODY PARAGRAPHS
+\small{
+VAR_PARAGRAPH_HOOK_AND_MISSION
+
+\vspace{VAR_CL_PAR_GAP}
+
+VAR_PARAGRAPH_TECHNICAL_FOUNDATION
+
+\vspace{VAR_CL_PAR_GAP}
+
+VAR_PARAGRAPH_TECHNICAL_BRIDGE
+
+\vspace{VAR_CL_PAR_GAP}
+
+VAR_PARAGRAPH_INTERNATIONAL_RESILIENCE
+
+\vspace{VAR_CL_PAR_GAP}
+
+VAR_PARAGRAPH_AVAILABILITY_CLOSE
+
+\vspace{VAR_CL_SPACE_MD}
+
+Thank you for your time and consideration.
+
+\vspace{VAR_CL_SPACE_LG}
+
+Sincerely, \\ \vspace{2pt}
+\textbf{VAR_CANDIDATE_NAME} \\
+VAR_CANDIDATE_EMAIL \\
+VAR_CANDIDATE_PHONE
+}
+
+\end{document}

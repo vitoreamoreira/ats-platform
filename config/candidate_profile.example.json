@@ -1,0 +1,300 @@
+{
+  "identification": {
+    "full_name": "Alex Rivera [DEMO PROFILE]",
+    "slug": "Alex_Rivera_Demo",
+    "professional_title": "Computer Engineering Finalist [DEMO]",
+    "phone": "+351 000 000 000",
+    "email": "demo@example.com",
+    "location": "Porto, Portugal",
+    "linkedin_url": "https://linkedin.com/in/alex-rivera-demo",
+    "linkedin_label": "linkedin.com/in/alex-rivera-demo",
+    "github_url": "https://github.com/alex-rivera-demo",
+    "github_label": "github.com/alex-rivera-demo",
+    "availability": "Immediate",
+    "mobility": "Immediate availability for European relocation and international mobility"
+  },
+  "skill_whitelist": [
+    "C#",
+    ".NET",
+    "ASP.NET Core",
+    "ASP.NET",
+    "Python",
+    "SQL",
+    "Microsoft SQL Server",
+    "MySQL",
+    "Relational Databases",
+    "C++",
+    "C",
+    "Git",
+    "Linux",
+    "RESTful APIs",
+    "Visual Studio",
+    "Data Pipelines",
+    "TensorFlow",
+    "Keras",
+    "Deep Learning",
+    "Multiple Instance Learning",
+    "CNNs",
+    "Power BI",
+    "Clean Code",
+    "Agile Methodologies"
+  ],
+  "skill_equivalences": {
+    "c#": ["c#", "csharp", "c-sharp", ".net", "dotnet", "asp.net", "asp.net core"],
+    ".net": [".net", "dotnet", ".net core", ".net 8", ".net 6", "c#", "asp.net core"],
+    "asp.net core": ["asp.net core", "asp.net", "web api", "restful apis", ".net"],
+    "python": ["python", "python3", "python 3", "py", "data pipelines"],
+    "sql": ["sql", "t-sql", "tsql", "ms sql", "sql server", "microsoft sql server", "mysql", "relational databases", "rdbms"],
+    "microsoft sql server": ["sql server", "ms sql", "mssql", "t-sql", "sql"],
+    "mysql": ["mysql", "sql", "relational databases"],
+    "c++": ["c++", "cpp", "c/c++"],
+    "c": ["c", "c/c++", "procedural programming", "systems programming"],
+    "restful apis": ["rest", "restful", "rest api", "restful apis", "web api", "http api", "json api"],
+    "git": ["git", "github", "gitlab", "version control"],
+    "linux": ["linux", "unix", "bash", "posix"],
+    "tensorflow": ["tensorflow", "keras", "deep learning", "neural networks", "cnns", "machine learning", "computer vision", "ai"],
+    "deep learning": ["deep learning", "machine learning", "neural networks", "computer vision", "cnns", "multiple instance learning", "ai"],
+    "data pipelines": ["data pipelines", "etl", "data engineering", "data processing", "power bi"]
+  },
+  "professional_summary": {
+    "standard_opening": "Computer Engineering Finalist [DEMO] with a solid foundation in software architecture, backend systems, and data pipelines.",
+    "behavioral_differentiator": "Proven track record demonstrating adaptability, strong problem solving skills, and collaborative leadership in dynamic engineering environments.",
+    "operational_capacity": "Experienced in developing robust applications, optimizing database performance, and writing maintainable code in {primary_tech}.",
+    "standard_closing": "Based in Porto with immediate availability, I welcome the opportunity to discuss how my technical skills and dedication can support {company}'s engineering goals."
+  },
+  "summary_templates": {
+    "GROUP_1": "{opening_title} and open source machine learning contributor, specializing in data engineering pipelines, neural network benchmarking, and computer vision with Python. Combines rigorous algorithmic foundations with proven operational adaptability developed across international engineering and logistics teams. Dedicated to delivering robust, data driven solutions and scalable predictive systems.",
+    "GROUP_2": "{opening_title} with solid academic foundations in procedural programming, operating systems, and distributed architectures, alongside open source systems benchmarking research. Proficient in systems development in C and C++, combining technical precision with operational reliability proven across international teams. Focused on engineering reliable, resource efficient systems.",
+    "GROUP_3": "{opening_title} with strong foundations in procedural programming, object oriented architecture, and relational databases, backed by open source benchmark research. Experienced in structuring backend services, RESTful APIs, and data pipelines using C\\# and .NET, with demonstrated operational discipline across international engineering teams. Committed to engineering maintainable, high performance software.",
+    "GROUP_4": "{opening_title} with robust academic foundations in computer networks, operating systems, and distributed systems, alongside applied distributed benchmarking research. Combines practical systems understanding with proven operational reliability across international environments. Committed to high availability infrastructure and concurrency architectures."
+  },
+  "education": {
+    "institution": "Metropolitan Institute of Technology [DEMO]",
+    "location": "Porto, Portugal",
+    "degree": "B.Sc. in Computer Engineering (In Progress, Demo)",
+    "cv_degree": "B.Sc. in Computer Engineering (In Progress, Demo)",
+    "period": "2021 to 2025",
+    "dates": "2021 to 2025",
+    "ects_progress": "Final Year (Demo)",
+    "final_project_grade": "Distinction in Capstone Project (Demo)",
+    "honors": "Distinction in Final Capstone Project (Demo).",
+    "relevant_courses": [
+      "Data Science (17)",
+      "Procedural Programming (17)",
+      "Information Systems (17)",
+      "Operating Systems (15)",
+      "Databases (14)",
+      "Distributed Systems (14)"
+    ],
+    "coursework_groups": {
+      "GROUP_1": "Data Science (17), Information Systems (17), Procedural Programming (17), and Databases (14).",
+      "GROUP_2": "Procedural Programming (17), Operating Systems (15), Computer Systems (15), and Distributed Systems (14).",
+      "GROUP_3": "Procedural Programming (17), Information Systems (17), Databases (14), and Distributed Systems (14).",
+      "GROUP_4": "Data Networks I (14), Distributed Systems (14), Operating Systems (15), and Computer Systems (15)."
+    }
+  },
+  "research_projects": [
+    {
+      "title": "Open-Source Distributed ML Benchmark Suite [DEMO]",
+      "role": "Lead Contributor",
+      "subtitle_latex": "``Automated Evaluation of Neural Inference Pipelines on Edge Workloads''",
+      "dates": "2024 to 2025",
+      "bullets": [
+        "Designed an open source benchmarking suite published in the \\textbf{International Demo Journal of Systems Engineering} (DOI: 10.1000/demo.2025.01), evaluating throughput and latency across modular inference pipelines.",
+        "Engineered a Python preprocessing pipeline across synthetic image datasets, implementing automated data augmentations and balanced batch sampling.",
+        "Evaluated convolutional and attention architectures under standardized workloads, achieving reproducible validation metrics across multi class benchmarks."
+      ]
+    }
+  ],
+  "scientific_research": [
+    {
+      "project_title": "Open-Source Distributed ML Benchmark Suite [DEMO]",
+      "period": "2024 to 2025",
+      "article": "Automated Evaluation of Neural Inference Pipelines on Edge Workloads",
+      "role": "Lead Contributor",
+      "publication": "International Demo Journal of Systems Engineering",
+      "doi": "10.1000/demo.2025.01",
+      "conferences": "European Symposium on Applied Computing (Demo)",
+      "details": [
+        "Designed an open source benchmarking suite published in the \\textbf{International Demo Journal of Systems Engineering} (DOI: 10.1000/demo.2025.01), evaluating throughput and latency across modular inference pipelines.",
+        "Engineered a Python preprocessing pipeline across synthetic image datasets, implementing automated data augmentations and balanced batch sampling.",
+        "Evaluated convolutional and attention architectures under standardized workloads, achieving reproducible validation metrics across multi class benchmarks."
+      ]
+    }
+  ],
+  "professional_experience": [
+    {
+      "company": "Acme Cloud Systems [DEMO]",
+      "location": "Munich, Germany",
+      "role": "Systems Operations & Backend Intern (Seasonal)",
+      "dates": "Jun 2023 to Sep 2024",
+      "bullets": [
+        "Supported backend service deployments, relational database maintenance, and automated log triage across distributed Linux staging environments.",
+        "Coordinated cross team incident checklists, deployment runbooks, and resource monitoring under tight operational schedules."
+      ]
+    },
+    {
+      "company": "Alpine Logistics [DEMO]",
+      "location": "Zurich, Switzerland",
+      "role": "Operations & Inventory Coordinator (Seasonal)",
+      "dates": "Dec 2024 to Mar 2025",
+      "bullets": [
+        "Maintained strict operational quality protocols, inventory tracking, and supply chain logistics during high volume seasonal operations.",
+        "Collaborated across multicultural teams to streamline dispatch workflows and ensure continuous operational readiness."
+      ]
+    },
+    {
+      "company": "Atlantic Event Solutions [DEMO]",
+      "location": "Porto, Portugal",
+      "role": "Team Coordinator (Flexible Schedule)",
+      "dates": "Jan 2022 to Present",
+      "bullets": [
+        "Coordinated field logistics, equipment setup, and frontline team operations across large scale corporate conferences and events.",
+        "Directed section workflows, resolving real time scheduling adjustments and maintaining high service reliability."
+      ]
+    }
+  ],
+  "work_experience": [
+    {
+      "company": "Acme Cloud Systems [DEMO]",
+      "location": "Munich, Germany",
+      "role": "Systems Operations & Backend Intern (Seasonal)",
+      "period": "Jun 2023 to Sep 2024",
+      "bullet_points": [
+        "Supported backend service deployments, relational database maintenance, and automated log triage across distributed Linux staging environments.",
+        "Coordinated cross team incident checklists, deployment runbooks, and resource monitoring under tight operational schedules."
+      ]
+    },
+    {
+      "company": "Alpine Logistics [DEMO]",
+      "location": "Zurich, Switzerland",
+      "role": "Operations & Inventory Coordinator (Seasonal)",
+      "period": "Dec 2024 to Mar 2025",
+      "bullet_points": [
+        "Maintained strict operational quality protocols, inventory tracking, and supply chain logistics during high volume seasonal operations.",
+        "Collaborated across multicultural teams to streamline dispatch workflows and ensure continuous operational readiness."
+      ]
+    },
+    {
+      "company": "Atlantic Event Solutions [DEMO]",
+      "location": "Porto, Portugal",
+      "role": "Team Coordinator (Flexible Schedule)",
+      "period": "Jan 2022 to Present",
+      "bullet_points": [
+        "Coordinated field logistics, equipment setup, and frontline team operations across large scale corporate conferences and events.",
+        "Directed section workflows, resolving real time scheduling adjustments and maintaining high service reliability."
+      ]
+    }
+  ],
+  "languages_line": "Portuguese (Native), English (C1), French (B2).",
+  "languages": [
+    {
+      "language": "Portuguese",
+      "proficiency": "Native",
+      "level": "Native",
+      "code": "pt",
+      "fluent": true
+    },
+    {
+      "language": "English",
+      "proficiency": "C1",
+      "level": "C1",
+      "code": "en",
+      "fluent": true
+    },
+    {
+      "language": "French",
+      "proficiency": "B2",
+      "level": "B2",
+      "code": "fr",
+      "fluent": true
+    }
+  ],
+  "technical_skills": {
+    "whitelist_languages": [
+      "C#",
+      ".NET",
+      "Python",
+      "SQL",
+      "C++",
+      "C",
+      "ASP.NET",
+      "ASP.NET Core"
+    ],
+    "whitelist_systems": [
+      "Microsoft SQL Server",
+      "MySQL",
+      "Relational Databases",
+      ".NET",
+      "Git",
+      "Linux",
+      "RESTful APIs",
+      "Visual Studio",
+      "Data Pipelines"
+    ],
+    "ai_data_engineering": "TensorFlow, Keras, Deep Learning, Multiple Instance Learning, CNNs, Power BI, Data Pipelines.",
+    "engineering_practices": "Clean Code, Git, Agile Methodologies, Problem Solving, Operational Resilience.",
+    "prohibited_technologies": [
+      "typescript",
+      "javascript",
+      "postgresql",
+      "postgres",
+      "java",
+      "spring",
+      "react",
+      "angular",
+      "vue",
+      "go",
+      "golang",
+      "kotlin",
+      "php",
+      "ruby",
+      "aws",
+      "azure",
+      "gcp",
+      "docker",
+      "kubernetes",
+      "k8s",
+      "spark",
+      "kafka",
+      "databricks",
+      "dbeaver",
+      "sap",
+      "outsystems",
+      "salesforce",
+      "mendix"
+    ]
+  },
+  "cover_letter_templates": {
+    "research_credential_prompt": "Published technical benchmark studies and applied machine learning pipelines with reproducible metric rigor.",
+    "resilience_credential_prompt": "demanding operational and engineering roles across international environments demonstrating strong work ethic, adaptability, and operational leadership across fast moving teams.",
+    "intl_paragraphs": {
+      "FRENCH": "Beyond my engineering background, my profile demonstrates strong work ethic, operational stamina, and high personal adaptability. Through demanding seasonal roles in Switzerland and Germany, I developed resilience under pressure, attention to detail, and proactive collaboration across multicultural teams while managing time critical workflows. As a native Portuguese speaker fluent in English and conversational in French, I communicate effectively across international teams, with my French proficiency serving as an immediate collaborative asset for francophone stakeholders.",
+      "DACH": "Beyond my engineering background, my profile demonstrates strong work ethic, operational stamina, and high personal adaptability. Having worked in demanding seasonal roles in Switzerland and Germany, I possess firsthand familiarity with the rigorous German and Swiss work culture, punctuality, and operational standards. In these environments, I maintained high performance with autonomous responsibility and strict compliance with quality protocols. Fluent in English and conversational in French, I integrate smoothly into high standard international teams.",
+      "INTERNATIONAL": "Beyond my engineering background, my profile demonstrates strong work ethic, operational stamina, and high personal adaptability. Through demanding seasonal roles in Switzerland and Germany, I developed resilience under pressure, attention to detail, and proactive collaboration across multicultural teams with autonomous responsibility. As a native Portuguese speaker fluent in English and conversational in French, I communicate effectively across diverse international engineering environments."
+    },
+    "category_summaries": {
+      "DOTNET_BACKEND": "Computer Engineer with strong foundations in procedural programming, object oriented architecture, and relational databases, backed by applied systems benchmarking research. Experienced in structuring backend services, RESTful APIs, and data pipelines using C# and .NET, with demonstrated operational resilience and discipline proven across international environments. Committed to engineering maintainable, high performance software.",
+      "DATA_AI": "Computer Engineer with advanced academic training in machine learning, computer vision, and data systems, alongside applied benchmarking research. Combines strong algorithmic foundations with proven operational resilience and work ethic developed through international experience. Dedicated to delivering robust, data driven solutions and scalable predictive systems.",
+      "DATABASE": "Computer Engineer combining applied research in data pipelines with solid foundations in software and data development. Proven international track record demonstrating exceptional work ethic, adaptability, and operational leadership across fast moving environments. Experienced in developing scalable algorithms, structuring efficient data pipelines, and writing maintainable code in SQL Server and Python. Focused on database querying, conceptual data modeling, and delivering reliable data solutions in collaborative, multilingual teams.",
+      "LOW_LEVEL_SYSTEMS": "Computer Engineer with solid academic foundations in operating systems, procedural programming, and systems architecture, alongside applied systems research. Proficient in systems development in C and C++, combining technical precision with operational stamina and adaptability proven in demanding international environments. Focused on engineering reliable, resource efficient systems.",
+      "NETWORKS_INFRA": "Computer Engineer with robust academic foundations in computer networks, operating systems, and distributed systems, alongside applied systems research. Combines practical systems understanding with proven operational resilience and work ethic demonstrated across high pressure international environments. Committed to high availability infrastructure and concurrency architectures.",
+      "GENERAL": "Computer Engineer with strong foundations in procedural programming, object oriented architecture, and relational databases, backed by applied systems benchmarking research. Experienced in structuring backend services, RESTful APIs, and data pipelines using C# and .NET, with demonstrated operational resilience and discipline proven across international environments. Committed to engineering maintainable, high performance software."
+    },
+    "category_tech_alignments": {
+      "LOW_LEVEL_SYSTEMS": "Throughout my Computer Engineering studies and technical projects, I developed a strong foundation in low level systems programming with C and C++, focusing on memory management, operating systems internals, and resource efficient architecture. Complemented by applied benchmarking research and rigorous practice in Linux environments, I bring technical precision and algorithmic discipline to engineering high performance systems.",
+      "NETWORKS_INFRA": "My engineering curriculum provided deep training in computer networks, distributed systems, and infrastructure reliability, granting me thorough fluency in Linux environments, network protocol inspection, and concurrent architectures. Complemented by applied distributed systems research, I apply systematic engineering rigor to build scalable, high availability services and robust distributed communication channels."
+    }
+  },
+  "interview_prep_bio": {
+    "academic_summary": "B.Sc. in Computer Engineering (In Progress, Demo) at Metropolitan Institute of Technology [DEMO], with Capstone Distinction.",
+    "capstone_summary": "Completed Capstone Project with Distinction (Demo).",
+    "publication_summary": "Lead contributor to open-source benchmark study 'Automated Evaluation of Neural Inference Pipelines on Edge Workloads' (International Demo Journal of Systems Engineering).",
+    "stamina_summary": "High operational reliability demonstrated across seasonal engineering and logistics roles in Germany, Switzerland, and Portugal.",
+    "mobility_summary": "Immediate availability for on-site/hybrid positions in Northern Portugal (Porto, Braga, Aveiro) or European relocation (Switzerland, Germany, Netherlands, Ireland, Belgium, France, Luxembourg, etc.) or Remote.",
+    "pitch_opening": "I am a Computer Engineering Finalist [DEMO] from Metropolitan Institute of Technology [DEMO], combining strong software systems foundations with applied research in machine learning and distributed data pipelines.",
+    "bridge_research": "Highlight empirical benchmarking methodology and reproducible pipeline validation from applied systems research for complex analytical challenges.",
+    "project_strategy": "Walk through the Capstone Project and distributed ML benchmark suite. Emphasize data pipeline design, reproducible performance metrics, structured testing, and clean OOP/RESTful principles.",
+    "stamina_strategy": "Highlight proven operational reliability from working across high-pressure international environments in Germany and Switzerland. Focus on composure, methodical root-cause debugging, documentation, and proactive communication."
+  }
+}

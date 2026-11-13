@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import re
+import threading
+from typing import Any
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from ats_platform.ai.scoring_engine import apply_evaluation_to_job
+from ats_platform.ai.semantic_matcher import compute_semantic_match
+from ats_platform.core.config import GEMINI_API_KEY, GEMINI_MODEL, get_logger
+from ats_platform.core.schemas import JobRecord, LLMJobExtraction
+
+logger = get_logger("ats_platform.gemini")
+
+_SESSION: requests.Session | None = None
+_SESSION_LOCK = threading.Lock()
+
+
+def get_gemini_session() -> requests.Session:
+    global _SESSION
+    if _SESSION is not None:
+        return _SESSION
+    with _SESSION_LOCK:
+        if _SESSION is None:
+            session = requests.Session()
+            retry = Retry(
+                total=3,
+                backoff_factor=1.0,
+                status_forcelist=(429, 500, 502, 503, 504),
+                allowed_methods=frozenset({"POST"}),
+                respect_retry_after_header=True,
+            )
+            adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8, max_retries=retry)
+            session.mount("https://", adapter)
+            _SESSION = session
+        return _SESSION
+
+
+def _sanitize_gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """
+    Build a Gemini-compatible OpenAPI 3.0 responseSchema from LLMJobExtraction,
+    inlining enum definitions so the REST API accepts it cleanly.
+    """
+    defs = schema.get("$defs", {})
+
+    def _resolve(node: Any) -> Any:
+        if isinstance(node, list):
+            return [_resolve(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node:
+            ref_name = str(node["$ref"]).split("/")[-1]
+            if ref_name in defs:
+                return _resolve(dict(defs[ref_name]))
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k in ("$defs", "additionalProperties", "title", "default"):
+                continue
+            out[k] = _resolve(v)
+        return out
+
+    resolved = _resolve(schema)
+    if isinstance(resolved, dict):
+        resolved.pop("$defs", None)
+    return resolved
+
+
+def _strip_code_fences(raw: str) -> str:
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
+def extract_job_facts_gemini(
+    job: JobRecord,
+    profile: dict[str, Any],
+    api_key: str | None = None,
+    model: str = GEMINI_MODEL,
+    timeout: float = 45.0,
+) -> LLMJobExtraction:
+    """Extract structured job facts using Gemini native responseSchema JSON output."""
+    key = (api_key or GEMINI_API_KEY).strip()
+    if not key or key == "your_gemini_api_key_here":
+        raise RuntimeError("GEMINI_API_KEY is not configured in .env.")
+
+    whitelist = ", ".join(str(x) for x in profile.get("skill_whitelist", [])[:30])
+    education = profile.get("education", {})
+    degree = education.get("degree", "B.Sc. in Computer Engineering")
+
+    prompt = (
+        "You are an objective Technical Recruitment Fact Extractor.\n"
+        "Extract ONLY verifiable facts from the job posting below. "
+        "Do NOT invent numeric compatibility scores.\n\n"
+        f"CANDIDATE VERIFIED PROFILE:\n"
+        f"- Degree: {degree}\n"
+        f"- Verified Skills Whitelist: {whitelist}\n"
+        f"- Languages: Portuguese (Native), English (C1)\n\n"
+        f"JOB POSTING:\n"
+        f"- Title: {job.title}\n"
+        f"- Company: {job.company}\n"
+        f"- Location: {job.location} ({job.country})\n"
+        f"- Modality Hint: {job.work_modality.value}\n"
+        f"- Description:\n{job.description[:7500]}\n"
+    )
+
+    response_schema = _sanitize_gemini_schema(LLMJobExtraction.model_json_schema())
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+            "responseSchema": response_schema,
+        },
+    }
+
+    resp = get_gemini_session().post(
+        endpoint,
+        headers={"x-goog-api-key": key},
+        json=body,
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    candidates = payload.get("candidates", [])
+    if not candidates:
+        raise ValueError("Gemini API returned no candidates.")
+    parts = candidates[0].get("content", {}).get("parts", [])
+    raw_text = "".join(str(p.get("text") or "") for p in parts)
+    cleaned = _strip_code_fences(raw_text)
+    if not cleaned:
+        raise ValueError("Gemini API returned empty JSON text.")
+    return LLMJobExtraction.model_validate_json(cleaned)
+
+
+def evaluate_job_with_gemini(
+    job: JobRecord,
+    profile: dict[str, Any],
+    criteria: dict[str, Any],
+    api_key: str | None = None,
+    model: str = GEMINI_MODEL,
+) -> JobRecord:
+    """Run Gemini structured fact extraction followed by deterministic Python scoring."""
+    extraction = extract_job_facts_gemini(job, profile, api_key=api_key, model=model)
+    sim, _ = compute_semantic_match(job.title, job.description)
+    return apply_evaluation_to_job(
+        job=job,
+        profile=profile,
+        criteria=criteria,
+        extraction=extraction,
+        semantic_similarity=sim,
+        ai_model_name=f"Gemini ({model})",
+        evaluated_by_llm=True,
+        evaluated_by_cloud=True,
+    )
+
+
+def generate_interview_prep(
+    job: JobRecord,
+    profile: dict[str, Any],
+    api_key: str | None = None,
+    model: str = GEMINI_MODEL,
+) -> str:
+    """Generate a tailored technical & behavioral interview preparation dossier."""
+    bio = profile.get("interview_prep_bio", {})
+    key = (api_key or GEMINI_API_KEY).strip()
+    if key and key != "your_gemini_api_key_here":
+        prompt = (
+            "Create a concise, actionable technical interview preparation guide in clean Markdown (English).\n"
+            f"Role: {job.title} at {job.company} ({job.location}, {job.work_modality.value})\n"
+            f"Primary Stack: {job.primary_stack}\n"
+            f"Matched Skills: {', '.join(job.matched_skills)}\n"
+            f"Missing Skills / Gaps: {', '.join(job.missing_skills)}\n"
+            f"Candidate Bio: {bio.get('pitch_opening', '')}\n"
+            f"Research Bridge: {bio.get('bridge_research', '')}\n"
+            f"Stamina Strategy: {bio.get('stamina_strategy', '')}\n"
+            "Include: 1) 60-second Elevator Pitch, 2) Likely Technical Questions & How to Answer Honestly, "
+            "3) Handling Skill Gaps, 4) Smart Questions to Ask the Interviewer."
+        )
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            resp = get_gemini_session().post(
+                endpoint,
+                headers={"x-goog-api-key": key},
+                json={
+                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.2},
+                },
+                timeout=35.0,
+            )
+            resp.raise_for_status()
+            parts = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            text = "".join(str(p.get("text") or "") for p in parts).strip()
+            if text:
+                return text
+        except Exception as exc:
+            logger.warning("Gemini interview prep fallback triggered: %s", exc)
+
+    matched_str = ", ".join(job.matched_skills) or job.primary_stack
+    missing_str = ", ".join(job.missing_skills) or "None identified"
+    return (
+        f"### Interview Prep Dossier: {job.title} @ {job.company}\n\n"
+        f"**1. 60-Second Opening Pitch**\n"
+        f"{bio.get('pitch_opening', 'Computer Engineering finalist with backend and data pipeline foundations.')}\n\n"
+        f"**2. Core Technical Strengths to Highlight**\n"
+        f"- Verified alignment: {matched_str}\n"
+        f"- Research & metrics: {bio.get('bridge_research', 'Emphasize empirical benchmarking and clean architecture.')}\n\n"
+        f"**3. Addressing Potential Gaps**\n"
+        f"- Focus areas: {missing_str}\n"
+        f"- Strategy: Frame transferable fundamentals ({bio.get('project_strategy', 'OOP, SQL, Linux, Git')}) and rapid onboarding.\n\n"
+        f"**4. Behavioral & Operational Reliability**\n"
+        f"{bio.get('stamina_strategy', 'Highlight composure under pressure and international teamwork.')}"
+    )

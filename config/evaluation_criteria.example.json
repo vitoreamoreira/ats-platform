@@ -1,0 +1,174 @@
+{
+  "tech_domains": {
+    "CORE": {
+      "tags": [
+        "c#", ".net", "asp.net", "asp.net core", "python", "sql",
+        "sql server", "mysql", "c", "c++", "linux", "git",
+        "restful apis", "tensorflow", "keras", "deep learning",
+        "computer vision", "data pipelines", "power bi"
+      ],
+      "penalty": 0.0,
+      "label": "Core Verified Stack"
+    },
+    "TRANSFERABLE": {
+      "tags": [
+        "java", "spring boot", "go", "golang", "postgresql",
+        "fastapi", "django", "flask", "docker", "microservices"
+      ],
+      "penalty": 12.0,
+      "label": "High Transferability (OOP / Backend / SQL)"
+    },
+    "COMPLEMENTARY": {
+      "tags": [
+        "javascript", "typescript", "react", "angular", "vue",
+        "html", "css", "aws", "azure", "gcp", "kubernetes", "ci/cd"
+      ],
+      "penalty": 18.0,
+      "label": "Complementary Stack (Frontend / Cloud)"
+    },
+    "DISTANT": {
+      "tags": [
+        "php", "ruby", "rails", "salesforce", "sap", "abap",
+        "outsystems", "servicenow", "mendix", "cobol"
+      ],
+      "penalty": 45.0,
+      "label": "Distant / Proprietary Lock-In Stack"
+    }
+  },
+  "target_roles_whitelist": [
+    "Software Engineer",
+    "Software Developer",
+    "Backend Developer",
+    "Backend Engineer",
+    ".NET Developer",
+    "Python Developer",
+    "AI Engineer",
+    "Machine Learning Engineer",
+    "Data Engineer",
+    "Junior Software Engineer",
+    "Graduate Software Engineer",
+    "Software Engineering Trainee"
+  ],
+  "seniority_blacklist_roles": [
+    "Senior",
+    "Sr.",
+    "Lead",
+    "Principal",
+    "Staff",
+    "Head of",
+    "Director",
+    "VP",
+    "Architect",
+    "Engineering Manager"
+  ],
+  "max_experience_years": 3.0,
+  "knockout_languages": {
+    "mandatory_knockout": [
+      "german",
+      "deutsch",
+      "dutch",
+      "nederlands",
+      "italian",
+      "italiano",
+      "polish",
+      "swedish",
+      "norwegian",
+      "danish",
+      "finnish"
+    ],
+    "acceptable_fluent": [
+      "portuguese",
+      "english",
+      "spanish",
+      "french"
+    ]
+  },
+  "geographic_rules": {
+    "tier_1_domestic_portugal": {
+      "on_site_and_hybrid_permitted_regions": "north_districts_portugal",
+      "reject_lisboa_coimbra_south_if_onsite_or_hybrid": true,
+      "remote_everywhere_in_portugal_approved": true
+    },
+    "tier_2_europe": {
+      "description": "Immediate availability for international relocation and European mobility",
+      "european_space_total_priority": true,
+      "relocation_availability_europe": true,
+      "on_site_hybrid_remote_all_approved": true,
+      "no_geographic_deal_breaker": true
+    },
+    "tier_3_extra_europe": {
+      "description": "Extra-European positions (USA, Canada, Asia, Rest of World)",
+      "only_100_percent_remote_accepted": true,
+      "reject_outside_europe_if_onsite_or_hybrid": true
+    },
+    "european_space_total_priority": true,
+    "relocation_availability_europe": true,
+    "domestic_portugal_north_only": true,
+    "north_districts_portugal": [
+      "porto", "braga", "aveiro", "vila real", "viana do castelo",
+      "marco de canaveses", "penafiel", "paredes", "amarante",
+      "guimaraes", "famalicao", "maia", "matosinhos", "gaia",
+      "vila nova de gaia", "gondomar", "valongo", "trofa", "santo tirso",
+      "felgueiras", "lousada", "pacos de ferreira", "cinfaes", "baião", "baiao"
+    ],
+    "reject_outside_europe_if_onsite": true
+  },
+  "min_approval_score": 65,
+  "min_ai_approval_score": 70,
+  "salary_benchmarks": {
+    "portugal": {
+      "tier_1": {
+        "min_range": 1300,
+        "max_range": 1600,
+        "sweet_spot_min": 1400,
+        "sweet_spot_max": 1500,
+        "months": 14
+      },
+      "tier_2": {
+        "min_range": 1200,
+        "max_range": 1400,
+        "sweet_spot_min": 1250,
+        "sweet_spot_max": 1350,
+        "months": 14
+      },
+      "tier_3": {
+        "min_range": 1050,
+        "max_range": 1250,
+        "sweet_spot_min": 1150,
+        "sweet_spot_max": 1250,
+        "months": 14
+      },
+      "sme": {
+        "min_range": 1100,
+        "max_range": 1300,
+        "sweet_spot_min": 1150,
+        "sweet_spot_max": 1250,
+        "months": 14
+      }
+    },
+    "switzerland": {
+      "currency": "CHF",
+      "min_range": 80000,
+      "max_range": 95000,
+      "sweet_spot_min": 85000,
+      "sweet_spot_max": 90000,
+      "months": 12
+    },
+    "germany_dach": {
+      "currency": "EUR",
+      "min_range": 45000,
+      "max_range": 55000,
+      "sweet_spot_min": 48000,
+      "sweet_spot_max": 52000,
+      "months": 12
+    },
+    "global_remote": {
+      "currency": "USD",
+      "min_range": 30000,
+      "max_range": 45000,
+      "sweet_spot_min": 35000,
+      "sweet_spot_max": 40000,
+      "months": 12
+    }
+  }
+}

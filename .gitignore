@@ -1,0 +1,45 @@
+# Environment & Private Profile Rules
+.env
+*.env
+!.env.example
+REGRAS_PERFIL.md
+PROFILE_RULES.md
+links_to_process.txt
+
+# Private Candidate Configurations (track only *.example.json)
+config/candidate_profile.json
+config/evaluation_criteria.json
+!config/*.example.json
+
+# Local Databases & Runtime Data
+data/*.db
+data/*.db*
+data/*.json
+data/*.csv
+!data/.gitkeep
+
+# Generated Applications & Artifacts
+applications/*
+!applications/.gitkeep
+
+# Python Bytecode, Environments, Caches, Logs & Scratch
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+*.log
+logs/*.log
+!logs/.gitkeep
+scratch/
+
+# Local Binaries
+bin/tectonic.exe
+bin/*.exe

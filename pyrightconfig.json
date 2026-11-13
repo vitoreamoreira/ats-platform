@@ -1,0 +1,18 @@
+{
+  "include": [
+    "ats_platform",
+    "cli.py"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    ".venv",
+    "venv",
+    "scratch",
+    "data",
+    "applications"
+  ],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "standard",
+  "reportMissingImports": "warning",
+  "reportMissingTypeStubs": false
+}

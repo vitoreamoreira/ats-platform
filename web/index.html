@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous ATS Platform v2.0 — Control Center</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-badge">ATS 2.0</div>
+        <div>
+          <h1 class="brand-title">Autonomous ATS Platform</h1>
+          <p class="brand-subtitle">Local-First Recruitment Intelligence &amp; 1-Page LaTeX Engine</p>
+        </div>
+      </div>
+
+      <div class="worker-controls">
+        <div id="sse-indicator" class="sse-pill sse-connecting" title="Real-time Server-Sent Events status">
+          <span class="dot"></span>
+          <span id="sse-label">Connecting SSE...</span>
+        </div>
+        <div class="engine-pills">
+          <span id="ollama-pill" class="engine-pill">Ollama: Checking</span>
+          <span id="gemini-pill" class="engine-pill">Gemini: Checking</span>
+        </div>
+        <button id="btn-worker-collect" class="btn btn-primary" data-worker="collect">Collect Jobs</button>
+        <button id="btn-worker-local" class="btn btn-secondary" data-worker="evaluate_local">AI Evaluate (Local)</button>
+        <button id="btn-worker-cloud" class="btn btn-secondary" data-worker="evaluate_cloud">AI Evaluate (Cloud)</button>
+        <button id="btn-worker-sweep" class="btn btn-ghost" data-worker="sweep_expired">Sweep Expired</button>
+      </div>
+    </header>
+
+    <section id="worker-banner" class="worker-banner hidden" aria-live="polite">
+      <span id="worker-banner-text">Idle</span>
+      <button id="btn-worker-stop" class="btn btn-danger btn-sm">Stop Worker</button>
+    </section>
+
+    <section class="kpi-grid" aria-label="Pipeline Key Performance Indicators">
+      <article class="kpi-card">
+        <span class="kpi-label">Active Matches</span>
+        <strong id="kpi-approved" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card accent-emerald">
+        <span class="kpi-label">High Match (&ge;70)</span>
+        <strong id="kpi-high-match" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card accent-indigo">
+        <span class="kpi-label">Ready to Apply</span>
+        <strong id="kpi-ready" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card accent-sky">
+        <span class="kpi-label">Sent Applications</span>
+        <strong id="kpi-sent" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card accent-amber">
+        <span class="kpi-label">Interviews / Offers</span>
+        <strong id="kpi-interviews" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Pending AI Triage</span>
+        <strong id="kpi-pending-ai" class="kpi-value">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Avg Compatibility</span>
+        <strong id="kpi-avg-score" class="kpi-value">0%</strong>
+      </article>
+    </section>
+
+    <nav class="stage-pills-bar" role="tablist" aria-label="Pipeline Stage Pills">
+      <button class="stage-pill active" data-tab="ALL_ACTIVE">All Active <span id="pill-count-active" class="pill-count">0</span></button>
+      <button class="stage-pill" data-tab="TODO">To Do <span id="pill-count-todo" class="pill-count">0</span></button>
+      <button class="stage-pill" data-tab="READY_TO_APPLY">Ready to Apply <span id="pill-count-ready" class="pill-count">0</span></button>
+      <button class="stage-pill" data-tab="SENT">Sent <span id="pill-count-sent" class="pill-count">0</span></button>
+      <button class="stage-pill" data-tab="INTERVIEW">Interview <span id="pill-count-interview" class="pill-count">0</span></button>
+      <button class="stage-pill" data-tab="QUARANTINE">Quarantine <span id="pill-count-quarantine" class="pill-count">0</span></button>
+      <button class="stage-pill" data-tab="REJECTED">Rejected <span id="pill-count-rejected" class="pill-count">0</span></button>
+      <button class="stage-pill" data-tab="ALL">All Records <span id="pill-count-all" class="pill-count">0</span></button>
+    </nav>
+
+    <section class="filter-bar" aria-label="Multi-Dimensional Job Filters">
+      <div class="search-wrap">
+        <input
+          id="filter-search"
+          type="search"
+          placeholder="Full-text search (title, company, skills, stack, notes)..."
+          autocomplete="off"
+        />
+      </div>
+
+      <select id="filter-modality" title="Work Modality">
+        <option value="ALL">Modality: All</option>
+        <option value="REMOTE">Remote</option>
+        <option value="HYBRID">Hybrid</option>
+        <option value="ONSITE">On-site</option>
+      </select>
+
+      <select id="filter-region" title="Geographic Scope">
+        <option value="ALL">Region: All</option>
+        <option value="PT_NORTH">North Portugal (Tier 1)</option>
+        <option value="PT_REMOTE">Portugal Remote</option>
+        <option value="EUROPE">Europe / UK / CH</option>
+      </select>
+
+      <select id="filter-archetype" title="Role Archetype / Tech Stack">
+        <option value="ALL">Stack: All Archetypes</option>
+        <option value="DOTNET_BACKEND">.NET / C# Backend</option>
+        <option value="AI_DATA_VISION">AI / Data / Vision</option>
+        <option value="PYTHON_BACKEND_SYSTEMS">Python / Systems</option>
+        <option value="GENERAL_SOFTWARE_ENG">General Software Eng</option>
+      </select>
+
+      <select id="filter-ai-status" title="AI Evaluation Status">
+        <option value="ALL">AI Status: All</option>
+        <option value="EVALUATED">AI Evaluated</option>
+        <option value="PENDING">Pending AI</option>
+      </select>
+
+      <select id="filter-min-score" title="Minimum Compatibility Score">
+        <option value="0">Min Score: All</option>
+        <option value="60">Score: 60+</option>
+        <option value="70">Score: 70+</option>
+        <option value="80">Score: 80+</option>
+      </select>
+
+      <select id="filter-sort" title="Sort Order">
+        <option value="date_desc">Sort: Newest First (Fewer Applicants)</option>
+        <option value="compatibility_desc">Sort: Compatibility Score (High to Low)</option>
+        <option value="strategic_desc">Sort: Strategic Value (High to Low)</option>
+        <option value="semantic_desc">Sort: Semantic Match (High to Low)</option>
+      </select>
+
+      <select id="filter-page-size" title="Rows per page">
+        <option value="25">25 / page</option>
+        <option value="50">50 / page</option>
+        <option value="100">100 / page</option>
+      </select>
+
+      <button id="btn-reset-filters" class="btn btn-ghost btn-sm" type="button">Reset Filters</button>
+    </section>
+
+    <main class="table-panel">
+      <div class="table-wrap">
+        <table class="jobs-table">
+          <thead>
+            <tr>
+              <th>Role &amp; Company</th>
+              <th>Location &amp; Modality</th>
+              <th>Compatibility Score</th>
+              <th>Technical Match</th>
+              <th>Pipeline Stage</th>
+              <th>Published &amp; Source</th>
+              <th class="actions-col">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="jobs-tbody">
+            <tr><td colspan="7" class="empty-cell">Loading jobs...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <footer class="pagination-bar">
+        <span id="pagination-summary" class="pagination-summary">0 results</span>
+        <div class="pagination-buttons">
+          <button id="btn-prev-page" class="btn btn-ghost btn-sm" disabled>Previous</button>
+          <span id="pagination-page-label" class="page-label">Page 1 of 1</span>
+          <button id="btn-next-page" class="btn btn-ghost btn-sm" disabled>Next</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Centered Job Details Modal -->
+  <div id="job-modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-hidden="true">
+    <div id="job-modal-card" class="modal-card">
+      <header class="modal-header">
+        <div>
+          <span id="modal-archetype" class="chip chip-muted">GENERAL_SOFTWARE_ENG</span>
+          <h2 id="modal-title">Job Title</h2>
+          <p id="modal-company-meta" class="modal-subtitle">Company &bull; Location</p>
+        </div>
+        <button id="btn-close-modal" class="btn btn-ghost btn-sm" type="button" aria-label="Close modal">Close (Esc)</button>
+      </header>
+
+      <div class="modal-body">
+        <div class="modal-score-row">
+          <div class="score-box">
+            <span class="score-box-label">Compatibility Score</span>
+            <strong id="modal-compat-score" class="score-box-val">0</strong>
+          </div>
+          <div class="score-box">
+            <span class="score-box-label">Strategic Value</span>
+            <strong id="modal-strategic-score" class="score-box-val">0</strong>
+          </div>
+          <div class="score-box">
+            <span class="score-box-label">Semantic Match</span>
+            <strong id="modal-semantic-score" class="score-box-val">0%</strong>
+          </div>
+          <div class="score-box">
+            <span class="score-box-label">AI Evaluator</span>
+            <strong id="modal-ai-model" class="score-box-val small">Engine</strong>
+          </div>
+        </div>
+
+        <div id="modal-pdf-links" class="pdf-links hidden">
+          <a id="link-download-cv" class="btn btn-emerald btn-sm" href="#" target="_blank">Download 1-Page CV (PDF)</a>
+          <a id="link-download-cl" class="btn btn-emerald btn-sm" href="#" target="_blank">Download Cover Letter (PDF)</a>
+        </div>
+
+        <section class="modal-section">
+          <h3>Pipeline &amp; Notes</h3>
+          <div class="form-row">
+            <label for="modal-stage-select">Pipeline Stage</label>
+            <select id="modal-stage-select">
+              <option value="TODO">TODO</option>
+              <option value="READY_TO_APPLY">READY_TO_APPLY</option>
+              <option value="SENT">SENT</option>
+              <option value="INTERVIEW">INTERVIEW</option>
+              <option value="OFFER">OFFER</option>
+              <option value="QUARANTINE">QUARANTINE</option>
+              <option value="ARCHIVED">ARCHIVED</option>
+              <option value="EMPLOYER_REJECTED">EMPLOYER_REJECTED</option>
+            </select>
+            <button id="btn-save-stage" class="btn btn-primary btn-sm" type="button">Save Update</button>
+          </div>
+          <textarea id="modal-notes" rows="3" placeholder="Add private application notes, recruiter contacts, or follow-up dates..."></textarea>
+        </section>
+
+        <section class="modal-section">
+          <h3>Technical Skill Alignment</h3>
+          <div class="skill-columns">
+            <div>
+              <h4>Matched Verified Skills</h4>
+              <div id="modal-matched-skills" class="chip-wrap"></div>
+            </div>
+            <div>
+              <h4>Missing / Gap Skills</h4>
+              <div id="modal-missing-skills" class="chip-wrap"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="modal-section">
+          <h3>Structured Intelligence</h3>
+          <p id="modal-benchmark" class="meta-line"></p>
+          <p id="modal-rejection-reason" class="alert-line hidden"></p>
+          <div class="analysis-grid">
+            <div>
+              <h4>Strengths</h4>
+              <ul id="modal-strengths"></ul>
+            </div>
+            <div>
+              <h4>Gaps &amp; Red Flags</h4>
+              <ul id="modal-weaknesses"></ul>
+            </div>
+          </div>
+        </section>
+
+        <section id="modal-prep-section" class="modal-section hidden">
+          <h3>Interview Preparation Dossier</h3>
+          <pre id="modal-prep-text" class="dossier-pre"></pre>
+        </section>
+
+        <section class="modal-section">
+          <h3>Job Description</h3>
+          <pre id="modal-description" class="description-pre"></pre>
+        </section>
+      </div>
+
+      <footer class="modal-footer">
+        <div class="modal-footer-left">
+          <a id="modal-apply-link" class="btn btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Open Posting</a>
+          <button id="btn-generate-docs" class="btn btn-secondary btn-sm" type="button">Generate 1-Page CV &amp; CL</button>
+          <button id="btn-reevaluate-local" class="btn btn-ghost btn-sm" type="button">Re-evaluate AI</button>
+          <button id="btn-reextract" class="btn btn-ghost btn-sm" type="button">Re-extract URL</button>
+          <button id="btn-interview-prep" class="btn btn-ghost btn-sm" type="button">Interview Prep</button>
+        </div>
+        <button id="btn-close-modal-footer" class="btn btn-ghost btn-sm" type="button">Close</button>
+      </footer>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>
