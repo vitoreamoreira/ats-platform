@@ -4,7 +4,7 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1407,9 +1407,19 @@ def test_wal_concurrent_read_write_stress_zero_locked_errors(
     assert bootstrap_db.cache_repo.count() == num_writers * writes_per_thread
 
 
-def test_real_database_remains_untouched() -> None:
+@pytest.fixture(scope="module", autouse=True)
+def _verify_real_db_untouched_across_suite() -> Iterator[None]:
+    """Assert data/ats_platform.db is never modified while test_repositories.py runs."""
+    before_hash = _sha256_or_none(_REAL_DB_PATH)
+    yield
+    assert _sha256_or_none(_REAL_DB_PATH) == before_hash
+
+
+def test_real_database_remains_untouched(job_factory: Callable[..., JobRecord]) -> None:
     before = _sha256_or_none(_REAL_DB_PATH)
-    # Run representative read/write lifecycle against an isolated temp DB is covered by fixtures;
-    # confirm module-level guard keeps data/ats_platform.db untouched.
+    default_db = DatabaseManager()
+    assert default_db.db_path.resolve() != _REAL_DB_PATH
+    default_db.upsert_job(job_factory(id="guard_probe"))
+    default_db.store_cached_llm_evaluation("guard_h", "ollama", "qwen2.5:7b", {"probe": True})
     after = _sha256_or_none(_REAL_DB_PATH)
     assert before == after
