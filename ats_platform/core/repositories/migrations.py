@@ -169,6 +169,23 @@ POST_MIGRATION_INDEXES_SQL: Final[tuple[str, ...]] = (
     "CREATE INDEX IF NOT EXISTS idx_jobs_pub_date "
     "ON jobs (publication_date DESC, compatibility_score DESC)",
     "CREATE INDEX IF NOT EXISTS idx_jobs_location_tier ON jobs (location_tier)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_status_arch_date "
+    "ON jobs (status, archived, publication_date DESC, compatibility_score DESC, discovered_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_status_arch_score "
+    "ON jobs (status, archived, compatibility_score DESC, strategic_score DESC, publication_date DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_pipeline_date "
+    "ON jobs (pipeline_stage, archived, publication_date DESC, compatibility_score DESC, discovered_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_archived_date "
+    "ON jobs (archived, publication_date DESC, compatibility_score DESC, discovered_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_sweeper ON jobs (archived, updated_at ASC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_pending_ai_active "
+    "ON jobs (evaluated_by_llm, archived, incomplete_description, compatibility_score DESC, discovered_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_pending_ai_all "
+    "ON jobs (evaluated_by_llm, incomplete_description, discovered_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_pipeline_updated "
+    "ON jobs (pipeline_stage, updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_llm_cache_evaluator_model "
+    "ON llm_evaluation_cache (evaluator, model_name)",
 )
 
 

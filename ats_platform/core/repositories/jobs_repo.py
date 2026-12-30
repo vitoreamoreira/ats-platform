@@ -9,9 +9,9 @@ from typing import Any, Final
 from ats_platform.core.config import load_candidate_profile, load_evaluation_criteria
 from ats_platform.core.repositories.connection import (
     SQLiteConnectionFactory,
+    escape_like_pattern,
     row_get_bool,
     row_get_int,
-    row_get_str,
     row_to_dict,
     safe_json_loads_list,
     utc_now_str,
@@ -333,16 +333,21 @@ class JobsRepository:
         with self._conn_factory.transaction() as conn:
             existing: JobRecord | None = None
             if deduplicate:
-                row = conn.execute("SELECT * FROM jobs WHERE id = ? LIMIT 1", (job.id,)).fetchone()
-                if row is None and job.url:
-                    row = conn.execute(
-                        "SELECT * FROM jobs WHERE url = ? LIMIT 1", (job.url,)
-                    ).fetchone()
-                if row is None and job.fingerprint_hash:
-                    row = conn.execute(
-                        "SELECT * FROM jobs WHERE fingerprint_hash = ? LIMIT 1",
-                        (job.fingerprint_hash,),
-                    ).fetchone()
+                url_param: str | None = job.url if job.url else None
+                fp_param: str | None = job.fingerprint_hash if job.fingerprint_hash else None
+                row = conn.execute(
+                    """
+                    SELECT * FROM jobs
+                    WHERE id = ? OR url = ? OR fingerprint_hash = ?
+                    ORDER BY CASE
+                        WHEN id = ? THEN 0
+                        WHEN url = ? THEN 1
+                        ELSE 2
+                    END
+                    LIMIT 1
+                    """,
+                    (job.id, url_param, fp_param, job.id, url_param),
+                ).fetchone()
                 if row is not None:
                     existing = row_to_job_record(row)
 
@@ -475,27 +480,35 @@ class JobsRepository:
         """
         removed_total = 0
         with self._conn_factory.transaction() as conn:
-            dup_hashes = [
-                row_get_str(r, "fingerprint_hash")
-                for r in conn.execute(
-                    "SELECT fingerprint_hash FROM jobs "
-                    "WHERE fingerprint_hash != '' "
-                    "GROUP BY fingerprint_hash HAVING COUNT(*) > 1"
-                ).fetchall()
-            ]
-            for fp in dup_hashes:
-                rows = conn.execute(
-                    "SELECT * FROM jobs WHERE fingerprint_hash = ?",
-                    (fp,),
-                ).fetchall()
-                records = [row_to_job_record(r) for r in rows]
+            rows = conn.execute(
+                """
+                SELECT * FROM jobs
+                WHERE fingerprint_hash IN (
+                    SELECT fingerprint_hash FROM jobs
+                    WHERE fingerprint_hash != ''
+                    GROUP BY fingerprint_hash HAVING COUNT(*) > 1
+                )
+                """
+            ).fetchall()
+            clusters: dict[str, list[JobRecord]] = {}
+            for row in rows:
+                record = row_to_job_record(row)
+                clusters.setdefault(record.fingerprint_hash, []).append(record)
+
+            survivor_params: list[dict[str, Any]] = []
+            all_loser_ids: list[tuple[str]] = []
+            for records in clusters.values():
                 if len(records) < 2:
                     continue
                 survivor, losers = _merge_duplicate_cluster(records)
-                conn.execute(UPSERT_JOB_SQL, job_to_db_params(survivor))
-                loser_ids = [(loser.id,) for loser in losers]
-                conn.executemany("DELETE FROM jobs WHERE id = ?", loser_ids)
-                removed_total += len(loser_ids)
+                survivor_params.append(job_to_db_params(survivor))
+                all_loser_ids.extend((loser.id,) for loser in losers)
+
+            if survivor_params:
+                conn.executemany(UPSERT_JOB_SQL, survivor_params)
+            if all_loser_ids:
+                conn.executemany("DELETE FROM jobs WHERE id = ?", all_loser_ids)
+                removed_total = len(all_loser_ids)
 
         return removed_total
 
@@ -503,9 +516,9 @@ class JobsRepository:
         sql = """
         SELECT COUNT(*) FROM jobs
         WHERE evaluated_by_llm = 0
-          AND status != 'REJECTED'
           AND archived = 0
           AND incomplete_description = 0
+          AND status != 'REJECTED'
         """
         with self._conn_factory.read_connection() as conn:
             row = conn.execute(sql).fetchone()
@@ -528,9 +541,9 @@ class JobsRepository:
             sql = """
             SELECT * FROM jobs
             WHERE evaluated_by_llm = 0
-              AND status != 'REJECTED'
               AND archived = 0
               AND incomplete_description = 0
+              AND status != 'REJECTED'
             ORDER BY compatibility_score DESC, discovered_at DESC
             LIMIT ?
             """
@@ -840,12 +853,14 @@ class JobsRepository:
             where_clauses.append("j.evaluated_by_llm = 0")
 
         if country and country.lower() != "all":
-            where_clauses.append("LOWER(j.country) LIKE ?")
-            params.append(f"%{country.strip().lower()}%")
+            where_clauses.append("LOWER(j.country) LIKE ? ESCAPE '\\'")
+            params.append(f"%{escape_like_pattern(country.strip().lower())}%")
 
         if source and source.lower() != "all":
-            where_clauses.append("(LOWER(j.source) LIKE ? OR LOWER(j.sources) LIKE ?)")
-            s_pat = f"%{source.strip().lower()}%"
+            where_clauses.append(
+                "(LOWER(j.source) LIKE ? ESCAPE '\\' OR LOWER(j.sources) LIKE ? ESCAPE '\\')"
+            )
+            s_pat = f"%{escape_like_pattern(source.strip().lower())}%"
             params.extend([s_pat, s_pat])
 
         fts_query, special_tokens = self.split_search_tokens(search) if search.strip() else ("", [])
@@ -854,10 +869,11 @@ class JobsRepository:
             where_clauses.append("jobs_fts MATCH ?")
             params.append(fts_query)
         for tok in special_tokens:
-            pat = f"%{tok}%"
+            pat = f"%{escape_like_pattern(tok)}%"
             where_clauses.append(
-                "(LOWER(j.title) LIKE ? OR LOWER(j.primary_stack) LIKE ? "
-                "OR LOWER(j.matched_skills) LIKE ? OR LOWER(j.description) LIKE ?)"
+                "(LOWER(j.title) LIKE ? ESCAPE '\\' OR LOWER(j.primary_stack) LIKE ? ESCAPE '\\' "
+                "OR LOWER(j.matched_skills) LIKE ? ESCAPE '\\' "
+                "OR LOWER(j.description) LIKE ? ESCAPE '\\')"
             )
             params.extend([pat, pat, pat, pat])
 
