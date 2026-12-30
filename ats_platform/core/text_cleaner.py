@@ -10,6 +10,8 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 
+from ats_platform.core.config import get_north_portugal_locations
+
 _TRACKING_QUERY_KEYS: frozenset[str] = frozenset(
     {
         "utm_source",
@@ -45,37 +47,6 @@ _BOILERPLATE_RE = re.compile(
     r"without regard to race|cookie policy|privacy policy|apply now|easy apply|"
     r"click here to apply|share this job|report this job).*?(?:\n|$)",
     re.IGNORECASE,
-)
-
-_NORTH_PT_TOKENS: tuple[str, ...] = (
-    "porto",
-    "braga",
-    "aveiro",
-    "vila real",
-    "viana do castelo",
-    "marco de canaveses",
-    "penafiel",
-    "paredes",
-    "amarante",
-    "guimaraes",
-    "famalicao",
-    "maia",
-    "matosinhos",
-    "gaia",
-    "vila nova de gaia",
-    "gondomar",
-    "valongo",
-    "trofa",
-    "santo tirso",
-    "felgueiras",
-    "lousada",
-    "pacos de ferreira",
-    "cinfaes",
-    "baiao",
-    "espinho",
-    "santa maria da feira",
-    "oliveira de azemeis",
-    "barcelos",
 )
 
 _EUROPEAN_TOKENS: tuple[str, ...] = (
@@ -221,8 +192,9 @@ def compute_location_tier(country: str | None, location: str | None) -> str:
             return "EU_REMOTE"
         return "GLOBAL_REMOTE"
 
-    if "portugal" in combined or any(tok in combined for tok in _NORTH_PT_TOKENS):
-        if any(tok in combined for tok in _NORTH_PT_TOKENS):
+    north_pt_tokens = get_north_portugal_locations()
+    if "portugal" in combined or any(tok in combined for tok in north_pt_tokens):
+        if any(tok in combined for tok in north_pt_tokens):
             return "PT_NORTH"
         return "PT_DISTANT"
 
@@ -261,6 +233,19 @@ def compute_job_fingerprint(
     tier = compute_location_tier(country, location)
     payload = f"{comp}|{core_title}|{tier}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def compute_description_hash(
+    title: str | None,
+    company: str | None,
+    description: str | None,
+) -> str:
+    """Compute a deterministic SHA-256 hash from normalized title, company, and cleaned description."""
+    norm_title = normalize_text(title)
+    norm_company = normalize_text(company)
+    norm_desc = normalize_text(clean_description_boilerplate(description))
+    payload = f"{norm_title}|{norm_company}|{norm_desc}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def generate_job_id(url: str | None, fingerprint_hash: str = "") -> str:

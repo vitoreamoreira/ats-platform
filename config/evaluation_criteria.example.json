@@ -109,12 +109,15 @@
       "marco de canaveses", "penafiel", "paredes", "amarante",
       "guimaraes", "famalicao", "maia", "matosinhos", "gaia",
       "vila nova de gaia", "gondomar", "valongo", "trofa", "santo tirso",
-      "felgueiras", "lousada", "pacos de ferreira", "cinfaes", "baião", "baiao"
+      "felgueiras", "lousada", "pacos de ferreira", "cinfaes", "baião", "baiao",
+      "espinho", "santa maria da feira", "oliveira de azemeis", "barcelos"
     ],
     "reject_outside_europe_if_onsite": true
   },
   "min_approval_score": 65,
   "min_ai_approval_score": 70,
+  "gemini_min_local_score": 70,
+  "gemini_enable_search_grounding": false,
   "salary_benchmarks": {
     "portugal": {
       "tier_1": {
