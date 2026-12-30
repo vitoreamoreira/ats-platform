@@ -199,7 +199,7 @@ class ApplicationsRepository:
         limit: int = 100,
     ) -> list[JobRecord]:
         """List tracked applications filtered by pipeline stage, ordered by latest update."""
-        active_stages = tuple(stages) if stages else _DEFAULT_APPLICATION_STAGES
+        active_stages = _DEFAULT_APPLICATION_STAGES if stages is None else tuple(stages)
         if not active_stages:
             return []
         safe_limit = max(1, int(limit))
