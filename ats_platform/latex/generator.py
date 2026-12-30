@@ -111,7 +111,9 @@ def _order_skills_by_relevance(
         aliases = [normalize_text(a) for a in equivalences.get(s_norm, [])] + [s_norm]
         if s_norm in matched_norm or any(a in matched_norm for a in aliases):
             return (0, idx)
-        if any(re.search(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", job_blob) for a in aliases if a):
+        if any(
+            re.search(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", job_blob) for a in aliases if a
+        ):
             return (1, idx)
         return (2, idx)
 
@@ -185,7 +187,9 @@ def _render_cv_tex(
     equivalences = profile.get("skill_equivalences", {})
 
     group_key = _select_group_key(job)
-    opening_title = escape_latex(str(ident.get("professional_title", "Computer Engineering Finalist")))
+    opening_title = escape_latex(
+        str(ident.get("professional_title", "Computer Engineering Finalist"))
+    )
     summary_templates = profile.get("summary_templates", {})
     raw_summary = str(
         summary_templates.get(group_key)
@@ -198,10 +202,7 @@ def _render_cv_tex(
 
     coursework_groups = edu.get("coursework_groups", {})
     coursework = escape_latex(
-        str(
-            coursework_groups.get(group_key)
-            or ", ".join(edu.get("relevant_courses", []))
-        ),
+        str(coursework_groups.get(group_key) or ", ".join(edu.get("relevant_courses", []))),
         preserve_commands=True,
     )
 
@@ -290,9 +291,34 @@ def _render_cv_tex(
 
 def _select_intl_paragraph_key(country: str, location: str) -> str:
     blob = normalize_text(f"{country} {location}")
-    if any(k in blob for k in ("france", "paris", "lyon", "belgium", "brussels", "luxembourg", "geneva", "lausanne")):
+    if any(
+        k in blob
+        for k in (
+            "france",
+            "paris",
+            "lyon",
+            "belgium",
+            "brussels",
+            "luxembourg",
+            "geneva",
+            "lausanne",
+        )
+    ):
         return "FRENCH"
-    if any(k in blob for k in ("switzerland", "zurich", "basel", "zug", "germany", "munich", "berlin", "austria", "vienna")):
+    if any(
+        k in blob
+        for k in (
+            "switzerland",
+            "zurich",
+            "basel",
+            "zug",
+            "germany",
+            "munich",
+            "berlin",
+            "austria",
+            "vienna",
+        )
+    ):
         return "DACH"
     return "INTERNATIONAL"
 
@@ -329,13 +355,14 @@ def _render_cover_letter_tex(
 
     cat_key = _select_category_summary_key(job)
     foundation = str(
-        cl_tpl.get("category_summaries", {}).get(cat_key)
-        or prof_sum.get("standard_opening", "")
+        cl_tpl.get("category_summaries", {}).get(cat_key) or prof_sum.get("standard_opening", "")
     )
 
     bridge = job.cover_letter_technical_bridge.strip()
     if not bridge:
-        matched_str = ", ".join(job.matched_skills[:6]) or job.primary_stack or "C#, .NET, Python, and SQL"
+        matched_str = (
+            ", ".join(job.matched_skills[:6]) or job.primary_stack or "C#, .NET, Python, and SQL"
+        )
         bridge = (
             f"My technical background aligns closely with your stack, particularly in {matched_str}. "
             f"Through applied research benchmarking and backend project engineering, I have built "
@@ -457,7 +484,9 @@ def generate_application_documents(
     profile = load_candidate_profile(demo_mode=demo_mode)
     tectonic_bin = _find_tectonic_binary()
     ident = profile.get("identification", {})
-    candidate_slug = _slugify(str(ident.get("slug") or ident.get("full_name") or "Candidate"), max_len=28)
+    candidate_slug = _slugify(
+        str(ident.get("slug") or ident.get("full_name") or "Candidate"), max_len=28
+    )
 
     if output_dir is None:
         folder_name = f"{_slugify(job.company, 24)}_{_slugify(job.title, 28)}_{job.id}"

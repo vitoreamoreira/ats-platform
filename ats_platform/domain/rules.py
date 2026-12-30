@@ -415,7 +415,11 @@ def check_geographic_block(
         or "work from anywhere" in desc_norm
         or "remote worldwide" in desc_norm
         or "emea" in desc_norm
-        or ("remote" in combined and "us only" not in desc_norm and "united states only" not in desc_norm)
+        or (
+            "remote" in combined
+            and "us only" not in desc_norm
+            and "united states only" not in desc_norm
+        )
     )
     if is_global_remote and work_modality == WorkModality.REMOTE:
         return GateCheckResult(True)
@@ -442,9 +446,26 @@ def _extract_language_requirement_sections(description: str) -> tuple[str, ...]:
         if in_req_block or any(
             kw in line.lower()
             for kw in (
-                "german", "deutsch", "french", "francais", "dutch", "nederlands",
-                "italian", "italiano", "polish", "swedish", "norwegian", "danish",
-                "finnish", "language", "idioma", "fluent", "native", "c1", "c2", "b2",
+                "german",
+                "deutsch",
+                "french",
+                "francais",
+                "dutch",
+                "nederlands",
+                "italian",
+                "italiano",
+                "polish",
+                "swedish",
+                "norwegian",
+                "danish",
+                "finnish",
+                "language",
+                "idioma",
+                "fluent",
+                "native",
+                "c1",
+                "c2",
+                "b2",
             )
         ):
             relevant.append(line)
@@ -460,7 +481,17 @@ def check_language_knockout(
     Mandatory Language Gate:
     Allow PT, EN, ES; reject mandatory DE, FR, NL, IT, PL, Nordic.
     """
-    allowed_set = {"portuguese", "portugues", "pt", "english", "ingles", "en", "spanish", "espanhol", "es"}
+    allowed_set = {
+        "portuguese",
+        "portugues",
+        "pt",
+        "english",
+        "ingles",
+        "en",
+        "spanish",
+        "espanhol",
+        "es",
+    }
     knockout_map = {
         "german": "German",
         "deutsch": "German",
@@ -543,7 +574,11 @@ def check_seniority_knockout(
     if title_is_entry or is_entry_level:
         return GateCheckResult(True)
 
-    years = detected_min_years if (detected_min_years is not None and detected_min_years > 0) else extract_min_years_from_text(title, description)
+    years = (
+        detected_min_years
+        if (detected_min_years is not None and detected_min_years > 0)
+        else extract_min_years_from_text(title, description)
+    )
     if years > max_allowed_years:
         return GateCheckResult(
             False,
@@ -555,7 +590,9 @@ def check_seniority_knockout(
 def check_domain_block(title: str, description: str) -> GateCheckResult:
     """Reject non-IT roles and proprietary low-code/ERP lock-in stacks."""
     if _PROPRIETARY_LOCKIN_RE.search(title) or _PROPRIETARY_LOCKIN_RE.search(description[:1500]):
-        match = _PROPRIETARY_LOCKIN_RE.search(title) or _PROPRIETARY_LOCKIN_RE.search(description[:1500])
+        match = _PROPRIETARY_LOCKIN_RE.search(title) or _PROPRIETARY_LOCKIN_RE.search(
+            description[:1500]
+        )
         matched_term = match.group(0) if match else "proprietary stack"
         return GateCheckResult(
             False,
@@ -571,7 +608,9 @@ def check_domain_block(title: str, description: str) -> GateCheckResult:
     return GateCheckResult(True)
 
 
-def classify_role_archetype(title: str, primary_stack: str = "", description: str = "") -> RoleArchetype:
+def classify_role_archetype(
+    title: str, primary_stack: str = "", description: str = ""
+) -> RoleArchetype:
     """Deterministically map a job into one of the 4 canonical RoleArchetypes."""
     blob = normalize_text(f"{title} {primary_stack} {description[:1200]}")
     if any(k in blob for k in ("c#", ".net", "dotnet", "asp.net", "entity framework", "blazor")):
@@ -593,7 +632,10 @@ def classify_role_archetype(title: str, primary_stack: str = "", description: st
         )
     ):
         return RoleArchetype.AI_DATA_VISION
-    if any(k in blob for k in ("python", "fastapi", "django", "flask", "c++", "systems engineer", "linux")):
+    if any(
+        k in blob
+        for k in ("python", "fastapi", "django", "flask", "c++", "systems engineer", "linux")
+    ):
         return RoleArchetype.PYTHON_BACKEND_SYSTEMS
     return RoleArchetype.GENERAL_SOFTWARE_ENG
 
@@ -601,15 +643,34 @@ def classify_role_archetype(title: str, primary_stack: str = "", description: st
 def compute_salary_benchmark(country: str, location: str) -> str:
     """Provide realistic local entry-level compensation benchmarks by region."""
     combined = normalize_text(f"{country} {location}")
-    if "switzerland" in combined or "suica" in combined or "zurich" in combined or "geneva" in combined:
+    if (
+        "switzerland" in combined
+        or "suica" in combined
+        or "zurich" in combined
+        or "geneva" in combined
+    ):
         return "CHF 80k-95k / year (CH Entry Benchmark)"
-    if "germany" in combined or "munich" in combined or "berlin" in combined or "austria" in combined:
+    if (
+        "germany" in combined
+        or "munich" in combined
+        or "berlin" in combined
+        or "austria" in combined
+    ):
         return "EUR 45k-55k / year (DACH Entry Benchmark)"
-    if "netherlands" in combined or "amsterdam" in combined or "ireland" in combined or "dublin" in combined:
+    if (
+        "netherlands" in combined
+        or "amsterdam" in combined
+        or "ireland" in combined
+        or "dublin" in combined
+    ):
         return "EUR 42k-54k / year (EU West Entry Benchmark)"
     if "uk" in combined or "london" in combined or "united kingdom" in combined:
         return "GBP 35k-48k / year (UK Entry Benchmark)"
-    if "portugal" in combined or any(tok in combined for tok in _NORTH_PT_KEYWORDS) or any(tok in combined for tok in _DISTANT_PT_KEYWORDS):
+    if (
+        "portugal" in combined
+        or any(tok in combined for tok in _NORTH_PT_KEYWORDS)
+        or any(tok in combined for tok in _DISTANT_PT_KEYWORDS)
+    ):
         return "EUR 1,250-1,550 / mo x14 (PT Junior Benchmark)"
     return "EUR 35k-50k / year (EU Remote Benchmark)"
 
@@ -631,7 +692,11 @@ def evaluate_domain_gates(
     years = (
         detected_min_years
         if (detected_min_years is not None and detected_min_years > 0)
-        else (job.detected_min_years if job.detected_min_years > 0 else extract_min_years_from_text(job.title, job.description))
+        else (
+            job.detected_min_years
+            if job.detected_min_years > 0
+            else extract_min_years_from_text(job.title, job.description)
+        )
     )
     archetype = classify_role_archetype(job.title, job.primary_stack, job.description)
     benchmark = compute_salary_benchmark(job.country, job.location)

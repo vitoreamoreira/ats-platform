@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -173,14 +173,12 @@ class JobRecord(BaseModel):
     application_dir: str = ""
     applied_at: str = ""
     publication_date: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        default_factory=lambda: datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
     )
     discovered_at: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        default_factory=lambda: datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
     )
-    updated_at: str = Field(
-        default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    )
+    updated_at: str = Field(default_factory=lambda: datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"))
 
     def resolve_lifecycle_state(self) -> JobRecord:
         """
@@ -199,7 +197,7 @@ class JobRecord(BaseModel):
             self.archived = False
             self.incomplete_description = False
             if self.pipeline_stage == PipelineStage.SENT and not self.applied_at:
-                self.applied_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                self.applied_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
             return self
 
         if self.pipeline_stage == PipelineStage.EMPLOYER_REJECTED:

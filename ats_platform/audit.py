@@ -33,12 +33,12 @@ from ats_platform.domain.rules import (
     check_language_knockout,
     check_seniority_knockout,
 )
-from ats_platform.scrapers.resilient_extractor import validate_public_http_url
 from ats_platform.latex.generator import (
     _render_cover_letter_tex,
     _render_cv_tex,
     generate_application_documents,
 )
+from ats_platform.scrapers.resilient_extractor import validate_public_http_url
 
 logger = get_logger("ats_platform.audit")
 
@@ -69,8 +69,12 @@ def _verify_subsystem_1_sqlite_and_dedup(tmp_dir: Path) -> None:
     assert len(normalize_publication_date("há 2 dias")) == 19
     assert len(normalize_publication_date("yesterday")) == 19
 
-    fp1 = compute_job_fingerprint("Acme Tech Lda", "Junior .NET Developer (M/F)", "Portugal", "Porto")
-    fp2 = compute_job_fingerprint("Acme Tech", "Junior .NET Developer", "Portugal", "Porto, Portugal")
+    fp1 = compute_job_fingerprint(
+        "Acme Tech Lda", "Junior .NET Developer (M/F)", "Portugal", "Porto"
+    )
+    fp2 = compute_job_fingerprint(
+        "Acme Tech", "Junior .NET Developer", "Portugal", "Porto, Portugal"
+    )
     assert fp1 == fp2, "Semantic fingerprint failed to match cross-board duplicate"
 
     job1 = JobRecord(
@@ -108,12 +112,16 @@ def _verify_subsystem_1_sqlite_and_dedup(tmp_dir: Path) -> None:
     )
     merged, is_new_2 = db.upsert_job(job2, deduplicate=True)
     assert is_new_2 is False, "Cross-board duplicate should merge instead of inserting"
-    assert set(merged.sources) == {"LinkedIn", "Net-Empregos"}, f"Unexpected sources: {merged.sources}"
+    assert set(merged.sources) == {"LinkedIn", "Net-Empregos"}, (
+        f"Unexpected sources: {merged.sources}"
+    )
 
     fts_res = db.query_jobs_paginated(tab="active", search="ASP.NET", page=1, page_size=10)
     assert fts_res.total == 1, f"Expected 1 FTS5 match, got {fts_res.total}"
     assert "description" not in fts_res.items[0], "List query should omit heavy full description"
-    assert "interview_prep_guide" not in fts_res.items[0], "List query should omit interview_prep_guide"
+    assert "interview_prep_guide" not in fts_res.items[0], (
+        "List query should omit interview_prep_guide"
+    )
 
     # Special token C# search must NOT match unrelated jobs starting with 'c'
     non_csharp = JobRecord(
@@ -234,13 +242,20 @@ def _verify_subsystem_1_sqlite_and_dedup(tmp_dir: Path) -> None:
     assert "Much longer" in surv.description
 
     # State machine invariants
-    sent_job = db.update_job("job001", {"pipeline_stage": PipelineStage.SENT, "status": JobStatus.REJECTED, "archived": True})
+    sent_job = db.update_job(
+        "job001",
+        {"pipeline_stage": PipelineStage.SENT, "status": JobStatus.REJECTED, "archived": True},
+    )
     assert sent_job is not None
     assert sent_job.status == JobStatus.APPROVED and sent_job.archived is False
 
     emp_rej = db.update_job("job001", {"pipeline_stage": PipelineStage.EMPLOYER_REJECTED})
     assert emp_rej is not None
-    assert emp_rej.status == JobStatus.REJECTED and emp_rej.archived is True and emp_rej.pipeline_stage == PipelineStage.ARCHIVED
+    assert (
+        emp_rej.status == JobStatus.REJECTED
+        and emp_rej.archived is True
+        and emp_rej.pipeline_stage == PipelineStage.ARCHIVED
+    )
 
     quarantine_job = JobRecord(
         id="job_q",
@@ -251,7 +266,9 @@ def _verify_subsystem_1_sqlite_and_dedup(tmp_dir: Path) -> None:
     ).resolve_lifecycle_state()
     assert quarantine_job.pipeline_stage == PipelineStage.QUARANTINE and not quarantine_job.archived
 
-    print("[PASS] Subsystem 1: SQLite WAL, Indexes, Fingerprint Deduplication, FTS5 & State Invariants")
+    print(
+        "[PASS] Subsystem 1: SQLite WAL, Indexes, Fingerprint Deduplication, FTS5 & State Invariants"
+    )
 
 
 def _verify_subsystem_2_domain_and_scoring() -> None:
@@ -261,24 +278,63 @@ def _verify_subsystem_2_domain_and_scoring() -> None:
     assert check_geographic_block("Portugal", "Lisbon", WorkModality.REMOTE).passed is True
     assert check_geographic_block("Switzerland", "Zurich", WorkModality.ONSITE).passed is True
     assert check_geographic_block("USA", "New York", WorkModality.ONSITE).passed is False
-    assert check_geographic_block("USA", "Remote Worldwide", WorkModality.REMOTE, "Work from anywhere worldwide").passed is True
+    assert (
+        check_geographic_block(
+            "USA", "Remote Worldwide", WorkModality.REMOTE, "Work from anywhere worldwide"
+        ).passed
+        is True
+    )
 
     # Language Gate
     assert check_language_knockout("Junior Dev", "English and Portuguese required.").passed is True
-    assert check_language_knockout("Junior Dev", "Requirements:\nFluent German (C1) is mandatory.").passed is False
-    assert check_language_knockout("Junior Dev", "Requirements:\nAlemão (C1) obrigatório.").passed is False
-    assert check_language_knockout("Junior Dev", "Requirements:\nNative French required.").passed is False
-    assert check_language_knockout("Junior Dev", "Requirements:\nFrancês fluente obrigatório.").passed is False
+    assert (
+        check_language_knockout(
+            "Junior Dev", "Requirements:\nFluent German (C1) is mandatory."
+        ).passed
+        is False
+    )
+    assert (
+        check_language_knockout("Junior Dev", "Requirements:\nAlemão (C1) obrigatório.").passed
+        is False
+    )
+    assert (
+        check_language_knockout("Junior Dev", "Requirements:\nNative French required.").passed
+        is False
+    )
+    assert (
+        check_language_knockout("Junior Dev", "Requirements:\nFrancês fluente obrigatório.").passed
+        is False
+    )
     assert check_language_knockout("Junior Dev", "German is a nice to have bonus.").passed is True
 
     # Seniority & Domain Gates
-    assert check_seniority_knockout("Junior .NET Software Engineer", "0-2 years experience").passed is True
-    assert check_seniority_knockout("Junior Dev", "We have 10 years in business serving clients.").passed is True
-    assert check_seniority_knockout("Software Developer", "We have 10 years in the industry.").passed is True
+    assert (
+        check_seniority_knockout("Junior .NET Software Engineer", "0-2 years experience").passed
+        is True
+    )
+    assert (
+        check_seniority_knockout(
+            "Junior Dev", "We have 10 years in business serving clients."
+        ).passed
+        is True
+    )
+    assert (
+        check_seniority_knockout("Software Developer", "We have 10 years in the industry.").passed
+        is True
+    )
     assert check_seniority_knockout("Senior Associate Manager", "Lead a team").passed is False
-    assert check_seniority_knockout("Senior Backend Engineer", "5+ years experience").passed is False
-    assert check_seniority_knockout("Software Developer", "Minimum 4 years of experience required.").passed is False
-    assert check_domain_block("OutSystems Developer", "Low-code OutSystems platform").passed is False
+    assert (
+        check_seniority_knockout("Senior Backend Engineer", "5+ years experience").passed is False
+    )
+    assert (
+        check_seniority_knockout(
+            "Software Developer", "Minimum 4 years of experience required."
+        ).passed
+        is False
+    )
+    assert (
+        check_domain_block("OutSystems Developer", "Low-code OutSystems platform").passed is False
+    )
     assert check_domain_block("Accountant", "Manage invoices and payroll").passed is False
 
     # Deterministic Scoring Engine
@@ -314,7 +370,9 @@ def _verify_subsystem_2_domain_and_scoring() -> None:
         evaluated_by_llm=True,
     )
     assert evaluated.status == JobStatus.APPROVED
-    assert 72 <= evaluated.compatibility_score <= 92, f"Expected 72..92, got {evaluated.compatibility_score}"
+    assert 72 <= evaluated.compatibility_score <= 92, (
+        f"Expected 72..92, got {evaluated.compatibility_score}"
+    )
     assert "C#" in evaluated.matched_skills and "SQL" in str(evaluated.matched_skills)
 
     heuristic_only = apply_evaluation_to_job(
@@ -325,9 +383,13 @@ def _verify_subsystem_2_domain_and_scoring() -> None:
         semantic_similarity=0.95,
         evaluated_by_llm=False,
     )
-    assert heuristic_only.compatibility_score <= 78, f"Expected <=78 heuristic cap, got {heuristic_only.compatibility_score}"
+    assert heuristic_only.compatibility_score <= 78, (
+        f"Expected <=78 heuristic cap, got {heuristic_only.compatibility_score}"
+    )
 
-    print("[PASS] Subsystem 2: Precompiled Domain Rules (Geo/Lang/Seniority/Domain) & Deterministic Scoring")
+    print(
+        "[PASS] Subsystem 2: Precompiled Domain Rules (Geo/Lang/Seniority/Domain) & Deterministic Scoring"
+    )
 
 
 def _verify_subsystem_3_latex_generation(tmp_dir: Path) -> None:
@@ -356,20 +418,32 @@ def _verify_subsystem_3_latex_generation(tmp_dir: Path) -> None:
         artifacts = generate_application_documents(job, demo_mode=True, output_dir=demo_out)
         assert artifacts.cv_pdf_path.is_file() and artifacts.cover_letter_pdf_path.is_file()
         assert artifacts.cv_pages == 1, f"Demo CV exceeded 1 page: {artifacts.cv_pages}"
-        assert artifacts.cover_letter_pages == 1, f"Demo CL exceeded 1 page: {artifacts.cover_letter_pages}"
+        assert artifacts.cover_letter_pages == 1, (
+            f"Demo CL exceeded 1 page: {artifacts.cover_letter_pages}"
+        )
         assert len(PdfReader(str(artifacts.cv_pdf_path)).pages) == 1
         assert len(PdfReader(str(artifacts.cover_letter_pdf_path)).pages) == 1
 
         if CANDIDATE_PROFILE_PATH.is_file():
             real_out = tmp_dir / "real_pdfs"
-            real_artifacts = generate_application_documents(job, demo_mode=False, output_dir=real_out)
-            assert real_artifacts.cv_pages == 1, f"Real CV exceeded 1 page: {real_artifacts.cv_pages}"
-            assert real_artifacts.cover_letter_pages == 1, f"Real CL exceeded 1 page: {real_artifacts.cover_letter_pages}"
-            print("[PASS] Subsystem 3: Parameterized 1-Page LaTeX PDF Compilation (Demo + Real Profile)")
+            real_artifacts = generate_application_documents(
+                job, demo_mode=False, output_dir=real_out
+            )
+            assert real_artifacts.cv_pages == 1, (
+                f"Real CV exceeded 1 page: {real_artifacts.cv_pages}"
+            )
+            assert real_artifacts.cover_letter_pages == 1, (
+                f"Real CL exceeded 1 page: {real_artifacts.cover_letter_pages}"
+            )
+            print(
+                "[PASS] Subsystem 3: Parameterized 1-Page LaTeX PDF Compilation (Demo + Real Profile)"
+            )
         else:
             print("[PASS] Subsystem 3: Parameterized 1-Page LaTeX PDF Compilation (Demo Profile)")
     else:
-        print("[PASS] Subsystem 3: Parameterized LaTeX Template Rendering (Tectonic binary absent in environment)")
+        print(
+            "[PASS] Subsystem 3: Parameterized LaTeX Template Rendering (Tectonic binary absent in environment)"
+        )
 
 
 def _verify_subsystem_4_fastapi_and_web(tmp_dir: Path) -> None:
@@ -394,10 +468,14 @@ def _verify_subsystem_4_fastapi_and_web(tmp_dir: Path) -> None:
 
     # Security lockdown: external Origin / Host must return HTTP 403 Forbidden
     evil_origin_resp = client.get("/api/status", headers={"Origin": "https://evil.com"})
-    assert evil_origin_resp.status_code == 403, f"Expected 403 for evil origin, got {evil_origin_resp.status_code}"
+    assert evil_origin_resp.status_code == 403, (
+        f"Expected 403 for evil origin, got {evil_origin_resp.status_code}"
+    )
 
     evil_host_resp = client.get("/api/status", headers={"Host": "evil.com:5050"})
-    assert evil_host_resp.status_code == 403, f"Expected 403 for evil host, got {evil_host_resp.status_code}"
+    assert evil_host_resp.status_code == 403, (
+        f"Expected 403 for evil host, got {evil_host_resp.status_code}"
+    )
 
     # Valid localhost endpoints
     status_resp = client.get("/api/status", headers={"Origin": "http://127.0.0.1:5050"})
@@ -440,7 +518,9 @@ def _verify_subsystem_4_fastapi_and_web(tmp_dir: Path) -> None:
     outside_pdf.write_bytes(b"%PDF-1.4\n")
     db.update_job("api_job_1", {"cv_path": str(outside_pdf)})
     pdf_resp = client.get("/api/job/api_job_1/download/cv")
-    assert pdf_resp.status_code == 403, f"Expected 403 for outside PDF path, got {pdf_resp.status_code}"
+    assert pdf_resp.status_code == 403, (
+        f"Expected 403 for outside PDF path, got {pdf_resp.status_code}"
+    )
 
     # Unarchiving a REJECTED job must transition it out of ARCHIVED
     rej_seed = JobRecord(
@@ -468,13 +548,17 @@ def _verify_subsystem_4_fastapi_and_web(tmp_dir: Path) -> None:
         asset = WEB_DIR / filename
         assert asset.is_file(), f"Missing web asset {asset}"
         content = asset.read_text(encoding="utf-8")
-        assert "VAR_" not in content and "<<" not in content, f"Template token leaked into {filename}"
+        assert "VAR_" not in content and "<<" not in content, (
+            f"Template token leaked into {filename}"
+        )
 
     index_resp = client.get("/")
     assert index_resp.status_code == 200
     assert "Autonomous ATS Platform" in index_resp.text
 
-    print("[PASS] Subsystem 4: FastAPI Endpoints, Localhost Origin Lockdown (403), & Web Assets Purity")
+    print(
+        "[PASS] Subsystem 4: FastAPI Endpoints, Localhost Origin Lockdown (403), & Web Assets Purity"
+    )
 
 
 def run_full_audit() -> bool:

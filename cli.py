@@ -57,7 +57,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             logger.error("Local Ollama daemon is unreachable at configured OLLAMA_HOST.")
             return 1
         if not model_ok:
-            logger.error("Configured Ollama model is not installed locally. Run 'ollama pull <model>'.")
+            logger.error(
+                "Configured Ollama model is not installed locally. Run 'ollama pull <model>'."
+            )
             return 1
 
     for job in pending:
@@ -146,11 +148,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_mig.add_argument("--legacy-db", default=str(LEGACY_DB_PATH))
     p_mig.set_defaults(func=cmd_migrate)
 
-    p_recal = sub.add_parser("recalibrate", help="Normalize publication dates and recalibrate all job scores")
+    p_recal = sub.add_parser(
+        "recalibrate", help="Normalize publication dates and recalibrate all job scores"
+    )
     p_recal.add_argument("--demo", action="store_true")
     p_recal.set_defaults(func=cmd_recalibrate)
 
-    p_dedup = sub.add_parser("dedup", help="Backfill location tiers and merge duplicate fingerprints")
+    p_dedup = sub.add_parser(
+        "dedup", help="Backfill location tiers and merge duplicate fingerprints"
+    )
     p_dedup.set_defaults(func=cmd_dedup)
 
     p_audit = sub.add_parser("audit", help="Run the 4-subsystem certification audit suite")

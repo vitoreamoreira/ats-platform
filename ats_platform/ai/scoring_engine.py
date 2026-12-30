@@ -120,11 +120,17 @@ def _skill_matches_whitelist(
             return canon_display
         aliases = equivalences.get(canon_norm, [canon_norm])
         for alias in aliases:
-            if req_norm == alias or _term_in_text(alias, req_norm) or _term_in_text(req_norm, alias):
+            if (
+                req_norm == alias
+                or _term_in_text(alias, req_norm)
+                or _term_in_text(req_norm, alias)
+            ):
                 return canon_display
 
     for canon_norm, aliases in equivalences.items():
-        if req_norm == canon_norm or any(req_norm == a or _term_in_text(a, req_norm) for a in aliases):
+        if req_norm == canon_norm or any(
+            req_norm == a or _term_in_text(a, req_norm) for a in aliases
+        ):
             for disp in whitelist:
                 if normalize_text(disp) == canon_norm:
                     return disp
@@ -227,13 +233,9 @@ def compute_deterministic_scores(
 
     # Graduated missing-skill penalty (-5 to -12 pts per missing core requirement, capped at -28)
     tech_domains = criteria.get("tech_domains", {})
-    distant_tags = {
-        normalize_text(t)
-        for t in tech_domains.get("DISTANT", {}).get("tags", [])
-    }
+    distant_tags = {normalize_text(t) for t in tech_domains.get("DISTANT", {}).get("tags", [])}
     transferable_tags = {
-        normalize_text(t)
-        for t in tech_domains.get("TRANSFERABLE", {}).get("tags", [])
+        normalize_text(t) for t in tech_domains.get("TRANSFERABLE", {}).get("tags", [])
     }
 
     missing_penalty = 0.0
@@ -266,7 +268,8 @@ def compute_deterministic_scores(
     weakness_penalty = 0.0
     if is_llm_verified and job.weaknesses and not missing:
         substantive_weaknesses = [
-            w for w in job.weaknesses
+            w
+            for w in job.weaknesses
             if "salary not disclosed" not in normalize_text(w)
             and "minor concern" not in normalize_text(w)
         ]

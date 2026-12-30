@@ -12,10 +12,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
 from ats_platform.ai.gemini_evaluator import evaluate_job_with_gemini, generate_interview_prep
-from ats_platform.ai.ollama_evaluator import check_ollama_health, evaluate_job_with_ollama, get_cached_ollama_status
+from ats_platform.ai.ollama_evaluator import (
+    check_ollama_health,
+    evaluate_job_with_ollama,
+    get_cached_ollama_status,
+)
 from ats_platform.ai.scoring_engine import apply_evaluation_to_job
 from ats_platform.ai.semantic_matcher import compute_semantic_match
-from ats_platform.api.workers import SSEBroadcaster, VALID_WORKER_ACTIONS, WorkerManager
+from ats_platform.api.workers import VALID_WORKER_ACTIONS, SSEBroadcaster, WorkerManager
 from ats_platform.core.config import (
     APPLICATIONS_DIR,
     ATS_HOST,
@@ -186,7 +190,9 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
         updated = db.update_job(job_id, updates)
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
-        broadcaster.publish("job_updated", {"id": updated.id, "pipeline_stage": updated.pipeline_stage.value})
+        broadcaster.publish(
+            "job_updated", {"id": updated.id, "pipeline_stage": updated.pipeline_stage.value}
+        )
         broadcaster.publish("kpis_updated", db.get_dashboard_kpis().model_dump())
         return updated.model_dump()
 
@@ -220,7 +226,10 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
         try:
             artifacts = generate_application_documents(job, demo_mode=demo_mode)
             persisted, _ = db.upsert_job(job, deduplicate=False)
-            broadcaster.publish("job_updated", {"id": persisted.id, "pipeline_stage": persisted.pipeline_stage.value})
+            broadcaster.publish(
+                "job_updated",
+                {"id": persisted.id, "pipeline_stage": persisted.pipeline_stage.value},
+            )
             broadcaster.publish("kpis_updated", db.get_dashboard_kpis().model_dump())
             return {
                 "job": persisted.model_dump(),
@@ -239,7 +248,13 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
         job = db.get_job_by_id(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
-        target = job.cv_path if doc_type == "cv" else job.cover_letter_path if doc_type == "cover_letter" else ""
+        target = (
+            job.cv_path
+            if doc_type == "cv"
+            else job.cover_letter_path
+            if doc_type == "cover_letter"
+            else ""
+        )
         if not target:
             raise HTTPException(status_code=404, detail="Document has not been generated yet.")
         path = Path(target).resolve()
