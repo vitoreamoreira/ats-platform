@@ -23,6 +23,20 @@ logger = get_logger("ats_platform.latex")
 
 _SLUG_CLEAN_RE = re.compile(r"[^A-Za-z0-9]+")
 
+_LATEX_ESCAPE_MAP: dict[str, str] = {
+    "\\": r"\textbackslash{}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+_LATEX_ESCAPE_RE = re.compile("|".join(re.escape(ch) for ch in _LATEX_ESCAPE_MAP))
+
 
 @dataclass(slots=True)
 class ApplicationArtifacts:
@@ -48,21 +62,7 @@ def escape_latex(text: str, preserve_commands: bool = False) -> str:
         s = re.sub(r"(?<!\\)\$", r"\\$", s)
         return s
 
-    replacements = (
-        ("\\", r"\textbackslash{}"),
-        ("&", r"\&"),
-        ("%", r"\%"),
-        ("$", r"\$"),
-        ("#", r"\#"),
-        ("_", r"\_"),
-        ("{", r"\{"),
-        ("}", r"\}"),
-        ("~", r"\textasciitilde{}"),
-        ("^", r"\textasciicircum{}"),
-    )
-    for old, new in replacements:
-        s = s.replace(old, new)
-    return s
+    return _LATEX_ESCAPE_RE.sub(lambda match: _LATEX_ESCAPE_MAP[match.group(0)], s)
 
 
 def _find_tectonic_binary() -> Path:

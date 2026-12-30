@@ -4,6 +4,7 @@ import functools
 import re
 from dataclasses import dataclass
 
+from ats_platform.core.config import get_north_portugal_locations
 from ats_platform.core.schemas import JobRecord, RoleArchetype, WorkModality
 from ats_platform.core.text_cleaner import normalize_text
 
@@ -47,15 +48,16 @@ _NON_IT_TITLE_RE = re.compile(
     r"warehouse|armazem|cashier|cook|chef|cleaner|receptionist|marketing\s+manager|"
     r"social\s+media|graphic\s+designer|ui/ux\s+designer|product\s+designer|"
     r"civil\s+engineer|mechanical\s+engineer|electrical\s+engineer|chemical\s+engineer|"
+    r"structural\s+engineer|industrial\s+engineer|"
     r"customer\s+support\s+agent|call\s+center|legal\s+counsel|lawyer|advogado)\b",
     re.IGNORECASE,
 )
 
 _IT_TITLE_WHITELIST_RE = re.compile(
-    r"\b(?:software|developer|engineer|programmer|programador|backend|back-end|"
+    r"\b(?:software|developer|programmer|programador|backend|back-end|"
     r"full[- ]?stack|fullstack|frontend|front-end|python|c#|dotnet|\.net|c\+\+|"
     r"data|machine\s+learning|ml|ai|artificial\s+intelligence|computer\s+vision|"
-    r"devops|sre|cloud|platform|systems|embedded|firmware|qa|test\s+automation|"
+    r"devops|sre|site\s+reliability|cloud|platform|systems|embedded|firmware|qa|test\s+automation|"
     r"security|cybersecurity|database|sql|analyst|it\s+graduate|tech\s+trainee)\b",
     re.IGNORECASE,
 )
@@ -125,37 +127,6 @@ _LANG_KNOCKOUT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _LANG_NICE_TO_HAVE_RE = re.compile(
     r"\b(?:nice to have|bonus|plus|preferred|advantage|desirable|optional)\b",
     re.IGNORECASE,
-)
-
-_NORTH_PT_KEYWORDS: tuple[str, ...] = (
-    "porto",
-    "braga",
-    "aveiro",
-    "vila real",
-    "viana do castelo",
-    "marco de canaveses",
-    "penafiel",
-    "paredes",
-    "amarante",
-    "guimaraes",
-    "famalicao",
-    "maia",
-    "matosinhos",
-    "gaia",
-    "vila nova de gaia",
-    "gondomar",
-    "valongo",
-    "trofa",
-    "santo tirso",
-    "felgueiras",
-    "lousada",
-    "pacos de ferreira",
-    "cinfaes",
-    "baiao",
-    "espinho",
-    "santa maria da feira",
-    "oliveira de azemeis",
-    "barcelos",
 )
 
 _DISTANT_PT_KEYWORDS: tuple[str, ...] = (
@@ -387,7 +358,8 @@ def check_geographic_block(
         _REMOTE_SIGNAL_RE.search(f"{location} {description[:1500]}")
     )
 
-    in_north_pt = any(tok in combined for tok in _NORTH_PT_KEYWORDS)
+    north_pt_keywords = get_north_portugal_locations()
+    in_north_pt = any(tok in combined for tok in north_pt_keywords)
     in_distant_pt = any(tok in combined for tok in _DISTANT_PT_KEYWORDS)
     in_portugal = "portugal" in combined or in_north_pt or in_distant_pt
     in_europe = any(tok in combined for tok in _EUROPE_KEYWORDS)
@@ -666,9 +638,10 @@ def compute_salary_benchmark(country: str, location: str) -> str:
         return "EUR 42k-54k / year (EU West Entry Benchmark)"
     if "uk" in combined or "london" in combined or "united kingdom" in combined:
         return "GBP 35k-48k / year (UK Entry Benchmark)"
+    north_pt_keywords = get_north_portugal_locations()
     if (
         "portugal" in combined
-        or any(tok in combined for tok in _NORTH_PT_KEYWORDS)
+        or any(tok in combined for tok in north_pt_keywords)
         or any(tok in combined for tok in _DISTANT_PT_KEYWORDS)
     ):
         return "EUR 1,250-1,550 / mo x14 (PT Junior Benchmark)"
