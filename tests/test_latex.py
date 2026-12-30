@@ -221,3 +221,15 @@ def test_generate_application_documents_mocked_compiler(
             max_compact_level=1,
             tectonic_bin=fake_bin,
         )
+
+
+def test_sanitize_latex_url_and_single_pass_tokens() -> None:
+    assert generator._sanitize_latex_url("javascript:alert(1)") == ""
+    assert generator._sanitize_latex_url("https://example.com/{a}#b%c") == (
+        "https://example.com/%7Ba%7D%23b%25c"
+    )
+    out = generator._replace_tokens_single_pass(
+        "A=VAR_A B=VAR_B",
+        {"VAR_A": "VAR_B", "VAR_B": "EXPANDED"},
+    )
+    assert out == "A=VAR_B B=EXPANDED"
