@@ -1,0 +1,9 @@
+name: queue-test
+on:
+  pull_request:
+    branches: [ main ]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo 'runner ok'
