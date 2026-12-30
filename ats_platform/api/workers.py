@@ -4,13 +4,13 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import requests
 
-from ats_platform.ai.ollama_evaluator import check_ollama_model_ready, evaluate_job_with_ollama
 from ats_platform.ai.gemini_evaluator import evaluate_job_with_gemini
+from ats_platform.ai.ollama_evaluator import check_ollama_model_ready, evaluate_job_with_ollama
 from ats_platform.core.config import (
     GEMINI_API_KEY,
     OLLAMA_MODEL,
@@ -34,7 +34,7 @@ VALID_WORKER_ACTIONS: tuple[str, ...] = (
 
 
 def _utc_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class SSEBroadcaster:
@@ -90,7 +90,7 @@ class SSEBroadcaster:
                 try:
                     msg = await asyncio.wait_for(queue.get(), timeout=20.0)
                     yield msg
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     yield f"event: heartbeat\ndata: {json.dumps({'timestamp': _utc_iso()})}\n\n"
         finally:
             with self._lock:
@@ -201,6 +201,7 @@ class WorkerManager:
         cancel_evt: threading.Event,
     ) -> None:
         should_cancel: Callable[[], bool] = cancel_evt.is_set
+
         def _report_collect(prog: dict[str, Any]) -> None:
             self.transition_worker_state(
                 action,

@@ -4,10 +4,11 @@ import json
 import re
 import sqlite3
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from ats_platform.core.config import (
     DB_PATH,
@@ -52,7 +53,7 @@ _FTS_SANITIZE_RE = re.compile(r"[^\w\s+#.-]+", re.UNICODE)
 
 
 def _utc_now_str() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _safe_json_loads_list(raw: Any) -> list[str]:
@@ -73,6 +74,7 @@ def _normalize_modality_str(raw: str | None) -> WorkModality:
     val = normalize_text(raw)
     if not val:
         return WorkModality.UNKNOWN
+    # Retain Portuguese modality keywords for backward-compatible v1 migration and PT job boards.
     if "remote" in val or "remoto" in val or "teletrabalho" in val:
         if "hybrid" in val or "hibrido" in val:
             return WorkModality.HYBRID
@@ -399,7 +401,9 @@ class DatabaseManager:
             conn.executescript(_SCHEMA_SQL)
             cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
             if "publication_date" not in cols:
-                conn.execute("ALTER TABLE jobs ADD COLUMN publication_date TEXT NOT NULL DEFAULT ''")
+                conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN publication_date TEXT NOT NULL DEFAULT ''"
+                )
             if "location_tier" not in cols:
                 conn.execute("ALTER TABLE jobs ADD COLUMN location_tier TEXT NOT NULL DEFAULT ''")
             conn.execute(
@@ -407,16 +411,13 @@ class DatabaseManager:
                 "ON jobs (publication_date DESC, compatibility_score DESC)"
             )
             conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_jobs_location_tier "
-                "ON jobs (location_tier)"
+                "CREATE INDEX IF NOT EXISTS idx_jobs_location_tier ON jobs (location_tier)"
             )
 
     def backfill_location_tiers(self) -> int:
         """Populate location_tier across rows where it is empty or stale."""
         with self._lock, self.get_connection() as conn:
-            rows = conn.execute(
-                "SELECT id, country, location, location_tier FROM jobs"
-            ).fetchall()
+            rows = conn.execute("SELECT id, country, location, location_tier FROM jobs").fetchall()
             updates: list[tuple[str, str]] = []
             for row in rows:
                 tier = compute_location_tier(str(row["country"] or ""), str(row["location"] or ""))
@@ -459,11 +460,20 @@ class DatabaseManager:
                     continue
 
                 def _survivor_rank(rec: JobRecord) -> tuple[int, int, int, int, int]:
-                    stage_prio = 2 if rec.pipeline_stage.value in (
-                        PipelineStage.SENT.value,
-                        PipelineStage.INTERVIEW.value,
-                        PipelineStage.OFFER.value,
-                    ) else (1 if rec.pipeline_stage.value == PipelineStage.READY_TO_APPLY.value else 0)
+                    stage_prio = (
+                        2
+                        if rec.pipeline_stage.value
+                        in (
+                            PipelineStage.SENT.value,
+                            PipelineStage.INTERVIEW.value,
+                            PipelineStage.OFFER.value,
+                        )
+                        else (
+                            1
+                            if rec.pipeline_stage.value == PipelineStage.READY_TO_APPLY.value
+                            else 0
+                        )
+                    )
                     return (
                         stage_prio,
                         1 if rec.status == JobStatus.APPROVED else 0,
@@ -482,7 +492,10 @@ class DatabaseManager:
                         merged_sources.append(src)
 
                 for loser in losers:
-                    if loser.pipeline_stage.value in protected_stages and survivor.pipeline_stage.value not in protected_stages:
+                    if (
+                        loser.pipeline_stage.value in protected_stages
+                        and survivor.pipeline_stage.value not in protected_stages
+                    ):
                         survivor.pipeline_stage = loser.pipeline_stage
                         survivor.status = loser.status
                         survivor.archived = loser.archived
@@ -507,7 +520,7 @@ class DatabaseManager:
                 survivor.sources = merged_sources
                 survivor.updated_at = _utc_now_str()
                 conn.execute(_UPSERT_SQL, _job_to_db_params(survivor))
-                loser_ids = [(l.id,) for l in losers]
+                loser_ids = [(loser.id,) for loser in losers]
                 conn.executemany("DELETE FROM jobs WHERE id = ?", loser_ids)
                 removed_total += len(loser_ids)
 
@@ -525,7 +538,9 @@ class DatabaseManager:
                 raw_pub = str(row["publication_date"] or "").strip()
                 raw_disc = str(row["discovered_at"] or "").strip()
                 raw_upd = str(row["updated_at"] or "").strip()
-                norm_pub = normalize_publication_date(raw_pub or raw_disc, fallback_updated_at=raw_upd)
+                norm_pub = normalize_publication_date(
+                    raw_pub or raw_disc, fallback_updated_at=raw_upd
+                )
                 if norm_pub != raw_pub:
                     updates.append((norm_pub, str(row["id"])))
             if updates:
@@ -555,12 +570,14 @@ class DatabaseManager:
             jobs = [_row_to_job_record(r) for r in rows]
 
             active_indices = [
-                i for i, j in enumerate(jobs)
+                i
+                for i, j in enumerate(jobs)
                 if (j.semantic_similarity <= 0.0 or j.semantic_similarity >= 0.999)
                 and j.status != JobStatus.REJECTED
             ]
             rejected_indices = [
-                i for i, j in enumerate(jobs)
+                i
+                for i, j in enumerate(jobs)
                 if (j.semantic_similarity <= 0.0 or j.semantic_similarity >= 0.999)
                 and j.status == JobStatus.REJECTED
             ]
@@ -570,7 +587,7 @@ class DatabaseManager:
                     [(jobs[i].title, jobs[i].description) for i in active_indices],
                     use_embeddings=True,
                 )
-                for idx, (sem_val, _) in zip(active_indices, active_res):
+                for idx, (sem_val, _) in zip(active_indices, active_res, strict=True):
                     jobs[idx].semantic_similarity = sem_val
 
             if rejected_indices:
@@ -578,7 +595,7 @@ class DatabaseManager:
                     [(jobs[i].title, jobs[i].description) for i in rejected_indices],
                     use_embeddings=False,
                 )
-                for idx, (sem_val, _) in zip(rejected_indices, rej_res):
+                for idx, (sem_val, _) in zip(rejected_indices, rej_res, strict=True):
                     jobs[idx].semantic_similarity = sem_val
 
             for job in jobs:
@@ -702,7 +719,9 @@ class DatabaseManager:
             if deduplicate:
                 row = conn.execute("SELECT * FROM jobs WHERE id = ? LIMIT 1", (job.id,)).fetchone()
                 if row is None and job.url:
-                    row = conn.execute("SELECT * FROM jobs WHERE url = ? LIMIT 1", (job.url,)).fetchone()
+                    row = conn.execute(
+                        "SELECT * FROM jobs WHERE url = ? LIMIT 1", (job.url,)
+                    ).fetchone()
                 if row is None and job.fingerprint_hash:
                     row = conn.execute(
                         "SELECT * FROM jobs WHERE fingerprint_hash = ? LIMIT 1",
@@ -779,9 +798,13 @@ class DatabaseManager:
                     job.pipeline_stage = existing.pipeline_stage
                     job.status = JobStatus.APPROVED
                     job.archived = False
-                elif existing.pipeline_stage == PipelineStage.READY_TO_APPLY and job.pipeline_stage in (
-                    PipelineStage.TODO,
-                    PipelineStage.QUARANTINE,
+                elif (
+                    existing.pipeline_stage == PipelineStage.READY_TO_APPLY
+                    and job.pipeline_stage
+                    in (
+                        PipelineStage.TODO,
+                        PipelineStage.QUARANTINE,
+                    )
                 ):
                     job.pipeline_stage = PipelineStage.READY_TO_APPLY
                     job.archived = False
@@ -868,7 +891,9 @@ class DatabaseManager:
             row = conn.execute(sql).fetchone()
             return int(row[0]) if row else 0
 
-    def get_jobs_pending_ai(self, limit: int = 50, include_rejected: bool = False) -> list[JobRecord]:
+    def get_jobs_pending_ai(
+        self, limit: int = 50, include_rejected: bool = False
+    ) -> list[JobRecord]:
         if include_rejected:
             sql = """
             SELECT * FROM jobs
@@ -947,11 +972,17 @@ class DatabaseManager:
 
         tab_norm = tab.strip().lower()
         if tab_norm in ("active", "all_active"):
-            where_clauses.append("j.status = 'APPROVED' AND j.archived = 0 AND j.pipeline_stage != 'QUARANTINE'")
+            where_clauses.append(
+                "j.status = 'APPROVED' AND j.archived = 0 AND j.pipeline_stage != 'QUARANTINE'"
+            )
         elif tab_norm == "todo":
-            where_clauses.append("j.status = 'APPROVED' AND j.archived = 0 AND j.pipeline_stage = 'TODO'")
+            where_clauses.append(
+                "j.status = 'APPROVED' AND j.archived = 0 AND j.pipeline_stage = 'TODO'"
+            )
         elif tab_norm == "high_match":
-            where_clauses.append("j.status = 'APPROVED' AND j.archived = 0 AND j.compatibility_score >= 70")
+            where_clauses.append(
+                "j.status = 'APPROVED' AND j.archived = 0 AND j.compatibility_score >= 70"
+            )
         elif tab_norm in ("ready", "ready_to_apply"):
             where_clauses.append("j.pipeline_stage = 'READY_TO_APPLY' AND j.archived = 0")
         elif tab_norm == "sent":
@@ -1007,7 +1038,9 @@ class DatabaseManager:
             s_pat = f"%{source.strip().lower()}%"
             params.extend([s_pat, s_pat])
 
-        fts_query, special_tokens = self._split_search_tokens(search) if search.strip() else ("", [])
+        fts_query, special_tokens = (
+            self._split_search_tokens(search) if search.strip() else ("", [])
+        )
         if fts_query:
             join_sql = "INNER JOIN jobs_fts f ON j.rowid = f.rowid"
             where_clauses.append("jobs_fts MATCH ?")
@@ -1069,9 +1102,12 @@ class DatabaseManager:
         )
 
 
-def _map_legacy_pipeline_stage(legacy_status: str, legacy_stage: str, archived_flag: bool, incomplete: bool) -> PipelineStage:
+def _map_legacy_pipeline_stage(
+    legacy_status: str, legacy_stage: str, archived_flag: bool, incomplete: bool
+) -> PipelineStage:
     stage = (legacy_stage or "").strip().upper()
     status = (legacy_status or "").strip().upper()
+    # Retain legacy Portuguese stage values strictly for backward-compatible v1 DB migration.
     if stage in ("APPLIED", "SENT", "ENVIADA"):
         return PipelineStage.SENT
     if stage in ("INTERVIEW", "ENTREVISTA"):
@@ -1095,7 +1131,13 @@ def _map_legacy_archetype(raw: str | None) -> RoleArchetype:
         return RoleArchetype.DOTNET_BACKEND
     if "AI" in val or "DATA" in val or "VISION" in val or "GROUP_1" in val:
         return RoleArchetype.AI_DATA_VISION
-    if "PYTHON" in val or "LOW_LEVEL" in val or "SYSTEM" in val or "GROUP_2" in val or "GROUP_4" in val:
+    if (
+        "PYTHON" in val
+        or "LOW_LEVEL" in val
+        or "SYSTEM" in val
+        or "GROUP_2" in val
+        or "GROUP_4" in val
+    ):
         return RoleArchetype.PYTHON_BACKEND_SYSTEMS
     return RoleArchetype.GENERAL_SOFTWARE_ENG
 
@@ -1105,7 +1147,7 @@ def migrate_legacy_sqlite_db(
     target_db_path: Path | str = DB_PATH,
 ) -> dict[str, int]:
     """
-    Migrate all records from the legacy v1 SQLite database (`recrutamento.db`)
+    Migrate all records from a legacy v1 SQLite database (`legacy_ats.db`)
     into the clean v2 English schema (`data/ats_platform.db`), preserving every
     `SENT` application, personal note, interview guide, and artifact path.
     """
@@ -1168,12 +1210,9 @@ def migrate_legacy_sqlite_db(
                 incomplete_flag,
             )
 
-            matched = _safe_json_loads_list(
-                meta.get("matched_skills") or meta.get("tech_matches")
-            )
-            strengths = _safe_json_loads_list(
-                meta.get("strengths") or meta.get("pontos_fortes")
-            )
+            # Retain legacy Portuguese metadata keys strictly for backward-compatible v1 DB migration.
+            matched = _safe_json_loads_list(meta.get("matched_skills") or meta.get("tech_matches"))
+            strengths = _safe_json_loads_list(meta.get("strengths") or meta.get("pontos_fortes"))
             weaknesses = _safe_json_loads_list(
                 meta.get("attention_points") or meta.get("pontos_atencao")
             )
@@ -1204,7 +1243,10 @@ def migrate_legacy_sqlite_db(
                 interview_guide = ""
 
             disclosed_raw = str(d.get("disclosed_salary") or "").strip()
-            salary_disclosed = bool(disclosed_raw and disclosed_raw.lower() not in ("", "none", "undisclosed", "n/a", "não divulgado"))
+            salary_disclosed = bool(
+                disclosed_raw
+                and disclosed_raw.lower() not in ("", "none", "undisclosed", "n/a", "não divulgado")
+            )
             salary_range = disclosed_raw if salary_disclosed else "Undisclosed"
             proposed = str(d.get("proposed_salary") or "").strip()
             salary_benchmark = proposed if proposed and proposed.lower() != "n/a" else ""
@@ -1237,14 +1279,19 @@ def migrate_legacy_sqlite_db(
                 semantic_similarity=_clamp_float(d.get("semantic_score")),
                 evaluated_by_llm=bool(d.get("evaluated_by_llm")),
                 evaluated_by_cloud="gemini" in str(d.get("model_used") or "").lower(),
-                ai_model=str(d.get("model_used") or "Legacy Migration").strip() or "Legacy Migration",
-                primary_stack=str(d.get("job_type") or "Software Engineering").strip() or "Software Engineering",
+                ai_model=str(d.get("model_used") or "Legacy Migration").strip()
+                or "Legacy Migration",
+                primary_stack=str(d.get("job_type") or "Software Engineering").strip()
+                or "Software Engineering",
                 salary_disclosed=salary_disclosed,
                 salary_range=salary_range,
                 salary_benchmark=salary_benchmark,
                 detected_min_years=detected_years,
                 is_entry_level_or_trainee=bool(
-                    any(k in title.lower() for k in ("junior", "trainee", "graduate", "intern", "entry"))
+                    any(
+                        k in title.lower()
+                        for k in ("junior", "trainee", "graduate", "intern", "entry")
+                    )
                 ),
                 matched_skills=matched,
                 missing_skills=[],
@@ -1253,7 +1300,9 @@ def migrate_legacy_sqlite_db(
                 weaknesses=weaknesses,
                 red_flags=[],
                 core_responsibilities=[],
-                rejection_reason=str(d.get("triage_reason") or "") if status_enum == JobStatus.REJECTED else "",
+                rejection_reason=str(d.get("triage_reason") or "")
+                if status_enum == JobStatus.REJECTED
+                else "",
                 ai_reasoning=reasoning,
                 interview_prep_guide=interview_guide,
                 description=desc,

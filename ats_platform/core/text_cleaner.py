@@ -5,7 +5,7 @@ import hashlib
 import html
 import re
 import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
@@ -348,7 +348,7 @@ def normalize_publication_date(
     European dates (DD/MM/YYYY, DD-MM-YYYY), and ISO timestamps into a canonical
     sortable 'YYYY-MM-DD HH:MM:SS' string.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     parsed = _parse_single_date(raw_date, now)
     if parsed:
         return parsed

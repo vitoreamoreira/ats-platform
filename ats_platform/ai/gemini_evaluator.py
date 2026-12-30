@@ -182,7 +182,9 @@ def generate_interview_prep(
             "Include: 1) 60-second Elevator Pitch, 2) Likely Technical Questions & How to Answer Honestly, "
             "3) Handling Skill Gaps, 4) Smart Questions to Ask the Interviewer."
         )
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        )
         try:
             resp = get_gemini_session().post(
                 endpoint,

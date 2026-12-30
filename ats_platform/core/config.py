@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
-from logging.handlers import RotatingFileHandler
 import os
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -50,13 +50,15 @@ def _load_dotenv_file(env_path: Path | None = None) -> None:
 _load_dotenv_file()
 
 _LEGACY_DB_ENV: str = os.environ.get("LEGACY_DB_PATH", "").strip()
-LEGACY_DB_PATH: Path = Path(_LEGACY_DB_ENV) if _LEGACY_DB_ENV else (DATA_DIR / "legacy_recrutamento.db")
+LEGACY_DB_PATH: Path = Path(_LEGACY_DB_ENV) if _LEGACY_DB_ENV else (DATA_DIR / "legacy_ats.db")
 
 GEMINI_API_KEY: str = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL: str = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
-OLLAMA_HOST: str = os.environ.get(
-    "OLLAMA_HOST", os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-).strip().rstrip("/")
+OLLAMA_HOST: str = (
+    os.environ.get("OLLAMA_HOST", os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"))
+    .strip()
+    .rstrip("/")
+)
 OLLAMA_MODEL: str = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b").strip()
 ATS_HOST: str = os.environ.get("ATS_HOST", "127.0.0.1").strip()
 ATS_PORT: int = int(os.environ.get("ATS_PORT", os.environ.get("DASHBOARD_PORT", "5050")))
@@ -64,7 +66,15 @@ ATS_PORT: int = int(os.environ.get("ATS_PORT", os.environ.get("DASHBOARD_PORT", 
 
 def ensure_runtime_directories() -> None:
     """Ensure runtime directories exist on disk."""
-    for folder in (CONFIG_DIR, DATA_DIR, APPLICATIONS_DIR, TEMPLATES_DIR, WEB_DIR, LOGS_DIR, BIN_DIR):
+    for folder in (
+        CONFIG_DIR,
+        DATA_DIR,
+        APPLICATIONS_DIR,
+        TEMPLATES_DIR,
+        WEB_DIR,
+        LOGS_DIR,
+        BIN_DIR,
+    ):
         folder.mkdir(parents=True, exist_ok=True)
 
 
@@ -115,28 +125,78 @@ def _enrich_profile_defaults(profile: dict[str, Any]) -> dict[str, Any]:
             s = str(item).strip()
             if s and s not in combined:
                 combined.append(s)
-        for extra in ("TensorFlow", "Keras", "Deep Learning", "Multiple Instance Learning", "CNNs", "Power BI"):
+        for extra in (
+            "TensorFlow",
+            "Keras",
+            "Deep Learning",
+            "Multiple Instance Learning",
+            "CNNs",
+            "Power BI",
+        ):
             if extra not in combined:
                 combined.append(extra)
         profile["skill_whitelist"] = combined
 
-    if "skill_equivalences" not in profile or not isinstance(profile.get("skill_equivalences"), dict):
+    if "skill_equivalences" not in profile or not isinstance(
+        profile.get("skill_equivalences"), dict
+    ):
         profile["skill_equivalences"] = {
             "c#": ["c#", "csharp", "c-sharp", ".net", "dotnet", "asp.net", "asp.net core"],
             ".net": [".net", "dotnet", ".net core", ".net 8", ".net 6", "c#", "asp.net core"],
             "asp.net core": ["asp.net core", "asp.net", "web api", "restful apis", ".net"],
             "python": ["python", "python3", "python 3", "py", "data pipelines"],
-            "sql": ["sql", "t-sql", "tsql", "ms sql", "sql server", "microsoft sql server", "mysql", "relational databases", "rdbms"],
+            "sql": [
+                "sql",
+                "t-sql",
+                "tsql",
+                "ms sql",
+                "sql server",
+                "microsoft sql server",
+                "mysql",
+                "relational databases",
+                "rdbms",
+            ],
             "microsoft sql server": ["sql server", "ms sql", "mssql", "t-sql", "sql"],
             "mysql": ["mysql", "sql", "relational databases"],
             "c++": ["c++", "cpp", "c/c++"],
             "c": ["c", "c/c++", "procedural programming", "systems programming"],
-            "restful apis": ["rest", "restful", "rest api", "restful apis", "web api", "http api", "json api"],
+            "restful apis": [
+                "rest",
+                "restful",
+                "rest api",
+                "restful apis",
+                "web api",
+                "http api",
+                "json api",
+            ],
             "git": ["git", "github", "gitlab", "version control"],
             "linux": ["linux", "unix", "bash", "posix"],
-            "tensorflow": ["tensorflow", "keras", "deep learning", "neural networks", "cnns", "machine learning", "computer vision", "ai"],
-            "deep learning": ["deep learning", "machine learning", "neural networks", "computer vision", "cnns", "multiple instance learning", "ai"],
-            "data pipelines": ["data pipelines", "etl", "data engineering", "data processing", "power bi"],
+            "tensorflow": [
+                "tensorflow",
+                "keras",
+                "deep learning",
+                "neural networks",
+                "cnns",
+                "machine learning",
+                "computer vision",
+                "ai",
+            ],
+            "deep learning": [
+                "deep learning",
+                "machine learning",
+                "neural networks",
+                "computer vision",
+                "cnns",
+                "multiple instance learning",
+                "ai",
+            ],
+            "data pipelines": [
+                "data pipelines",
+                "etl",
+                "data engineering",
+                "data processing",
+                "power bi",
+            ],
         }
 
     return profile

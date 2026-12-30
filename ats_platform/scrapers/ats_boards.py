@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import requests
@@ -102,7 +102,7 @@ def _epoch_ms_to_date_str(val: Any) -> str:
         ms = float(val)
         if ms > 1_000_000_000_000:
             ms /= 1000.0
-        return datetime.fromtimestamp(ms, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        return datetime.fromtimestamp(ms, tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
     except (TypeError, ValueError, OSError):
         return ""
 
@@ -261,7 +261,9 @@ def fetch_workable_board(slug: str, timeout: float = 10.0) -> list[JobRecord]:
     url = f"https://apply.workable.com/api/v3/accounts/{slug}/jobs"
     jobs: list[JobRecord] = []
     try:
-        resp = get_thread_http_session().post(url, json={"query": "", "location": []}, timeout=timeout)
+        resp = get_thread_http_session().post(
+            url, json={"query": "", "location": []}, timeout=timeout
+        )
         if resp.status_code != 200:
             return []
         data: dict[str, Any] = resp.json()

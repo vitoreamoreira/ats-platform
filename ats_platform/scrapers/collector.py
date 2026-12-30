@@ -83,7 +83,9 @@ def collect_manual_links(
             logger.warning("Manual URL extraction failed for %s: %s", norm_url, exc)
             title, company, desc = "Manual Imported Role", "Unknown Company", ""
 
-        fp = compute_job_fingerprint(company or "Unknown Company", title or "Manual Role", "Portugal", "Remote")
+        fp = compute_job_fingerprint(
+            company or "Unknown Company", title or "Manual Role", "Portugal", "Remote"
+        )
         job = JobRecord(
             id=generate_job_id(norm_url, fp),
             fingerprint_hash=fp,
@@ -207,7 +209,7 @@ def run_collection_cycle(
             [(j.title, j.description) for j in batch],
             use_embeddings=True,
         )
-        for raw_job, (sim, _) in zip(batch, sim_results):
+        for raw_job, (sim, _) in zip(batch, sim_results, strict=True):
             if should_cancel and should_cancel():
                 break
             stats["collected_raw"] += 1
@@ -223,9 +225,7 @@ def run_collection_cycle(
                 stats["rejected"] += 1
 
     with ThreadPoolExecutor(max_workers=6) as pool:
-        future_map = {
-            pool.submit(fn, slug): label for label, fn, slug in board_tasks
-        }
+        future_map = {pool.submit(fn, slug): label for label, fn, slug in board_tasks}
         for future in as_completed(future_map):
             if should_cancel and should_cancel():
                 break

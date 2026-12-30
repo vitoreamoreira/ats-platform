@@ -112,7 +112,7 @@ class SemanticMatcher:
                 best_arch = heuristic_archetype
                 best_sim = -1.0
                 for arch, anchor_vec in self._anchor_vectors.items():
-                    sim = sum(float(a) * float(b) for a, b in zip(job_vec, anchor_vec))
+                    sim = sum(float(a) * float(b) for a, b in zip(job_vec, anchor_vec, strict=True))
                     if sim > best_sim:
                         best_sim = sim
                         best_arch = arch
@@ -147,12 +147,14 @@ class SemanticMatcher:
             try:
                 vecs = model.encode(snippets, batch_size=128, normalize_embeddings=True)
                 results: list[tuple[float, RoleArchetype]] = []
-                for (title, desc), vec in zip(items, vecs):
+                for (title, desc), vec in zip(items, vecs, strict=True):
                     vec_list = vec.tolist()
                     best_arch = classify_role_archetype(title, "", desc)
                     best_sim = -1.0
                     for arch, anchor_vec in self._anchor_vectors.items():
-                        sim = sum(float(a) * float(b) for a, b in zip(vec_list, anchor_vec))
+                        sim = sum(
+                            float(a) * float(b) for a, b in zip(vec_list, anchor_vec, strict=True)
+                        )
                         if sim > best_sim:
                             best_sim = sim
                             best_arch = arch
@@ -163,7 +165,7 @@ class SemanticMatcher:
                 pass
 
         out: list[tuple[float, RoleArchetype]] = []
-        for (title, desc), snippet in zip(items, snippets):
+        for (title, desc), snippet in zip(items, snippets, strict=True):
             best_arch = classify_role_archetype(title, "", desc)
             best_sim = 0.0
             for arch, anchor in _ARCHETYPE_ANCHORS.items():

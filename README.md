@@ -19,7 +19,7 @@ Managing high-volume job discovery across multiple job boards and company ATS en
 
 1. **Install dependencies**:
    ```bash
-   python -m pip install -r requirements.txt
+   python -m pip install -e ".[dev]"
    ```
 2. **Initialize demo configuration & environment**:
    ```powershell
@@ -52,7 +52,7 @@ Managing high-volume job discovery across multiple job boards and company ATS en
 ## Automated vs. Manual Validation
 
 - **Automated (Verified in CI & `ats_platform/audit.py`)**:
-  - Static type checking (`python -m pyright ats_platform cli.py`) and lint (`python -m pyflakes ats_platform cli.py`).
+  - Lint and format checks (`python -m ruff check ats_platform cli.py tests` and `python -m ruff format --check ats_platform cli.py tests`), static type checking (`python -m pyright ats_platform cli.py`), and unit tests (`python -m pytest`).
   - SQLite WAL mode, composite indexes, FTS5 search, cross-board fingerprint merging, and lifecycle state transitions.
   - Precompiled geography, language, seniority, and domain knockout gates plus deterministic scoring.
   - Parameterized LaTeX rendering and 1-page PDF compilation via Tectonic + `pypdf` (when `tectonic` is present).

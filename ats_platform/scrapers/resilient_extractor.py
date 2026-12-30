@@ -99,7 +99,11 @@ def validate_public_http_url(url: str) -> str:
             raise
 
     try:
-        infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(
+            hostname,
+            parsed.port or (443 if parsed.scheme == "https" else 80),
+            type=socket.SOCK_STREAM,
+        )
     except socket.gaierror as exc:
         raise ValueError(f"Unable to resolve hostname '{hostname}': {exc}") from exc
 
