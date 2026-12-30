@@ -4,15 +4,21 @@ import json
 import re
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import requests
 from requests.adapters import HTTPAdapter
 
-from ats_platform.ai.scoring_engine import apply_evaluation_to_job
+from ats_platform.ai.scoring_engine import (
+    apply_evaluation_to_job,
+    get_or_compute_cached_extraction,
+)
 from ats_platform.ai.semantic_matcher import compute_semantic_match
 from ats_platform.core.config import OLLAMA_HOST, OLLAMA_MODEL, get_logger
 from ats_platform.core.schemas import JobRecord, LLMJobExtraction
+
+if TYPE_CHECKING:
+    from ats_platform.core.db import DatabaseManager
 
 logger = get_logger("ats_platform.ollama")
 
@@ -180,9 +186,18 @@ def evaluate_job_with_ollama(
     profile: dict[str, Any],
     criteria: dict[str, Any],
     model: str = OLLAMA_MODEL,
+    db: DatabaseManager | None = None,
+    force: bool = False,
 ) -> JobRecord:
     """Run Ollama structured extraction followed by deterministic Python scoring."""
-    extraction = extract_job_facts_ollama(job, profile, model=model)
+    extraction, _ = get_or_compute_cached_extraction(
+        job=job,
+        evaluator="ollama",
+        model_name=model,
+        extractor_fn=lambda: extract_job_facts_ollama(job, profile, model=model),
+        db=db,
+        force=force,
+    )
     sim, _ = compute_semantic_match(job.title, job.description)
     return apply_evaluation_to_job(
         job=job,

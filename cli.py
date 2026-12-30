@@ -7,7 +7,7 @@ import uvicorn
 
 from ats_platform.ai.gemini_evaluator import evaluate_job_with_gemini
 from ats_platform.ai.ollama_evaluator import check_ollama_model_ready, evaluate_job_with_ollama
-from ats_platform.ai.scoring_engine import apply_evaluation_to_job
+from ats_platform.ai.scoring_engine import apply_evaluation_to_job, evaluate_job_hybrid
 from ats_platform.ai.semantic_matcher import compute_semantic_match
 from ats_platform.core.config import (
     ATS_HOST,
@@ -64,10 +64,20 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     for job in pending:
         try:
-            if args.engine == "gemini":
-                updated = evaluate_job_with_gemini(job, profile, criteria)
+            if args.engine == "hybrid":
+                updated = evaluate_job_hybrid(
+                    job,
+                    profile,
+                    criteria,
+                    db=db,
+                    force=False,
+                    allow_ollama=True,
+                    allow_gemini=True,
+                ).job
+            elif args.engine == "gemini":
+                updated = evaluate_job_with_gemini(job, profile, criteria, db=db, force=False)
             elif args.engine == "ollama":
-                updated = evaluate_job_with_ollama(job, profile, criteria)
+                updated = evaluate_job_with_ollama(job, profile, criteria, db=db, force=False)
             else:
                 sim, _ = compute_semantic_match(job.title, job.description)
                 updated = apply_evaluation_to_job(job, profile, criteria, semantic_similarity=sim)
@@ -135,7 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_collect.set_defaults(func=cmd_collect)
 
     p_eval = sub.add_parser("evaluate", help="Run AI evaluation on pending jobs")
-    p_eval.add_argument("--engine", choices=["ollama", "gemini", "deterministic"], default="ollama")
+    p_eval.add_argument(
+        "--engine",
+        choices=["hybrid", "ollama", "gemini", "deterministic"],
+        default="ollama",
+    )
     p_eval.add_argument("--limit", type=int, default=25)
     p_eval.add_argument("--demo", action="store_true")
     p_eval.set_defaults(func=cmd_evaluate)

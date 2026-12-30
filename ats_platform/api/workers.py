@@ -298,9 +298,13 @@ class WorkerManager:
                 break
             try:
                 if use_cloud:
-                    updated = evaluate_job_with_gemini(job, profile, criteria)
+                    updated = evaluate_job_with_gemini(
+                        job, profile, criteria, db=self.db, force=False
+                    )
                 else:
-                    updated = evaluate_job_with_ollama(job, profile, criteria)
+                    updated = evaluate_job_with_ollama(
+                        job, profile, criteria, db=self.db, force=False
+                    )
                 self.db.upsert_job(updated, deduplicate=False)
                 stats["processed"] += 1
                 if updated.status.value == "APPROVED":
