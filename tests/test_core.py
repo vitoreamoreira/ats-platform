@@ -19,6 +19,7 @@ from ats_platform.core.schemas import (
 from ats_platform.core.text_cleaner import (
     clean_description_boilerplate,
     clean_html_description,
+    compute_description_hash,
     compute_job_fingerprint,
     compute_location_tier,
     generate_job_id,
@@ -553,3 +554,118 @@ def test_migrate_legacy_sqlite_db_missing_source_raises(tmp_path: Path) -> None:
             legacy_db_path=tmp_path / "missing_legacy.db",
             target_db_path=tmp_path / "target.db",
         )
+
+
+def test_single_source_north_portugal_locations_and_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    example_locs = config.get_north_portugal_locations(demo_mode=True)
+    assert "porto" in example_locs
+    assert "espinho" in example_locs
+    assert "barcelos" in example_locs
+    assert "baiao" in example_locs
+    assert len(example_locs) == len(set(example_locs))
+
+    runtime_criteria = tmp_path / "evaluation_criteria.json"
+    runtime_criteria.write_text(
+        '{"geographic_rules": {"north_districts_portugal": ["São João da Madeira", "Porto", "porto"]}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "EVALUATION_CRITERIA_PATH", runtime_criteria)
+    assert config.get_north_portugal_locations() == ("sao joao da madeira", "porto")
+    assert compute_location_tier("Portugal", "São João da Madeira") == "PT_NORTH"
+
+    # Missing key -> safe minimal fallback
+    runtime_criteria.write_text('{"geographic_rules": {}}', encoding="utf-8")
+    assert config.get_north_portugal_locations() == config._DEFAULT_NORTH_PT_LOCATIONS
+
+    # Empty list -> safe minimal fallback
+    runtime_criteria.write_text(
+        '{"geographic_rules": {"north_districts_portugal": []}}',
+        encoding="utf-8",
+    )
+    assert config.get_north_portugal_locations() == config._DEFAULT_NORTH_PT_LOCATIONS
+
+    # Invalid JSON -> safe minimal fallback
+    runtime_criteria.write_text("{not valid json", encoding="utf-8")
+    assert config.get_north_portugal_locations() == config._DEFAULT_NORTH_PT_LOCATIONS
+
+
+def test_hybrid_funnel_config_helpers_and_env_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_MIN_LOCAL_SCORE", raising=False)
+    monkeypatch.delenv("GEMINI_ENABLE_SEARCH_GROUNDING", raising=False)
+
+    assert config.get_gemini_min_local_score() == 70
+    assert config.get_gemini_min_local_score({"gemini_min_local_score": 82}) == 82
+    assert config.get_gemini_min_local_score({"gemini_min_local_score": 150}) == 100
+    assert config.get_gemini_min_local_score({"gemini_min_local_score": -5}) == 0
+    assert config.get_gemini_min_local_score({"gemini_min_local_score": True}) == 70
+
+    monkeypatch.setenv("GEMINI_MIN_LOCAL_SCORE", "64")
+    assert config.get_gemini_min_local_score({"gemini_min_local_score": 88}) == 64
+
+    assert config.is_gemini_search_grounding_enabled() is False
+    assert config.is_gemini_search_grounding_enabled({"gemini_enable_search_grounding": True})
+    monkeypatch.setenv("GEMINI_ENABLE_SEARCH_GROUNDING", "false")
+    assert (
+        config.is_gemini_search_grounding_enabled({"gemini_enable_search_grounding": True}) is False
+    )
+    monkeypatch.setenv("GEMINI_ENABLE_SEARCH_GROUNDING", "true")
+    assert (
+        config.is_gemini_search_grounding_enabled({"gemini_enable_search_grounding": False}) is True
+    )
+
+
+def test_compute_description_hash_normalization_and_sensitivity() -> None:
+    h1 = compute_description_hash(
+        "Junior .NET Developer",
+        "Acme Tech",
+        "<p>Build C# &amp; SQL APIs in Porto.</p><p>We are an equal opportunity employer.</p>",
+    )
+    h2 = compute_description_hash(
+        "  junior   .net developer ",
+        "ACME TECH",
+        "Build C# & SQL APIs in Pôrto.\nApply now",
+    )
+    h3 = compute_description_hash(
+        "Junior Python Developer",
+        "Acme Tech",
+        "Build C# & SQL APIs in Porto.",
+    )
+    assert len(h1) == 64
+    assert h1 == h2
+    assert h1 != h3
+
+
+def test_db_llm_evaluation_cache_table_and_crud(tmp_db: DatabaseManager) -> None:
+    # Calling init_schema again must remain idempotent
+    tmp_db.init_schema()
+    with tmp_db.get_connection() as conn:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='llm_evaluation_cache'"
+        ).fetchone()
+        assert tbl is not None
+
+    desc_hash = "a" * 64
+    assert tmp_db.get_cached_llm_evaluation(desc_hash, "ollama", "qwen2.5:7b") is None
+    assert tmp_db.get_cached_llm_evaluation("", "ollama", "qwen2.5:7b") is None
+
+    payload_v1 = {"mandatory_skills": ["C#", "SQL"], "primary_stack": "C# / SQL"}
+    tmp_db.store_cached_llm_evaluation(desc_hash, "ollama", "qwen2.5:7b", payload_v1)
+    assert tmp_db.get_cached_llm_evaluation(desc_hash, "ollama", "qwen2.5:7b") == payload_v1
+    assert tmp_db.get_cached_llm_evaluation(desc_hash, "gemini", "gemini-2.5-flash") is None
+
+    payload_v2 = {"mandatory_skills": ["C#", ".NET"], "primary_stack": "C# / .NET"}
+    tmp_db.store_cached_llm_evaluation(desc_hash, "ollama", "qwen2.5:7b", payload_v2)
+    assert tmp_db.get_cached_llm_evaluation(desc_hash, "ollama", "qwen2.5:7b") == payload_v2
+
+    # Corrupted JSON degrades cleanly to None
+    with tmp_db.get_connection() as conn:
+        conn.execute(
+            "UPDATE llm_evaluation_cache SET payload_json = ? WHERE description_hash = ?",
+            ("{bad json", desc_hash),
+        )
+    assert tmp_db.get_cached_llm_evaluation(desc_hash, "ollama", "qwen2.5:7b") is None

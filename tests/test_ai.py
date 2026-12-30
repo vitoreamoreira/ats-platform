@@ -9,6 +9,7 @@ import requests
 
 from ats_platform.ai import gemini_evaluator, ollama_evaluator, scoring_engine
 from ats_platform.ai.semantic_matcher import SemanticMatcher
+from ats_platform.core.db import DatabaseManager
 from ats_platform.core.schemas import (
     JobRecord,
     JobStatus,
@@ -407,3 +408,378 @@ def test_scoring_engine_penalties_competition_and_active_stage_protection(
     )
     assert low_score_job.status == JobStatus.REJECTED
     assert "Deterministic Score Gate" in low_score_job.rejection_reason
+
+
+# ---------------------------------------------------------------------------
+# Phase 2A: SQLite LLM cache & 3-layer hybrid evaluation funnel (ADR-001)
+# ---------------------------------------------------------------------------
+
+
+def test_hybrid_funnel_layer1_rejection_skips_ollama_and_gemini(
+    tmp_db: DatabaseManager,
+    demo_profile: dict[str, Any],
+    demo_criteria: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ollama_spy = MagicMock()
+    gemini_spy = MagicMock()
+    monkeypatch.setattr(ollama_evaluator, "extract_job_facts_ollama", ollama_spy)
+    monkeypatch.setattr(gemini_evaluator, "extract_job_facts_gemini", gemini_spy)
+
+    job = job_factory(title="Civil Engineer", description="Bridge structural design.")
+    result = scoring_engine.evaluate_job_hybrid(
+        job,
+        demo_profile,
+        demo_criteria,
+        db=tmp_db,
+        gemini_api_key="test-key",
+    )
+    assert result.layer_reached == 1
+    assert result.job.status == JobStatus.REJECTED
+    assert ollama_spy.call_count == 0
+    assert gemini_spy.call_count == 0
+
+
+def test_hybrid_funnel_below_threshold_skips_gemini_and_caches_ollama(
+    tmp_db: DatabaseManager,
+    demo_profile: dict[str, Any],
+    demo_criteria: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    criteria = dict(demo_criteria)
+    criteria["gemini_min_local_score"] = 95
+    monkeypatch.delenv("GEMINI_MIN_LOCAL_SCORE", raising=False)
+
+    ollama_ext = LLMJobExtraction(
+        mandatory_skills=["C#", ".NET", "SQL Server"],
+        is_entry_level_or_trainee=True,
+        mandatory_languages=["English"],
+        work_modality=WorkModality.HYBRID,
+    )
+    ollama_spy = MagicMock(return_value=ollama_ext)
+    gemini_spy = MagicMock()
+    monkeypatch.setattr(ollama_evaluator, "extract_job_facts_ollama", ollama_spy)
+    monkeypatch.setattr(gemini_evaluator, "extract_job_facts_gemini", gemini_spy)
+
+    job = job_factory()
+    first = scoring_engine.evaluate_job_hybrid(
+        job,
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        gemini_api_key="test-key",
+        ollama_model="qwen2.5:7b",
+    )
+    assert first.layer_reached == 2
+    assert first.used_cache is False
+    assert ollama_spy.call_count == 1
+    assert gemini_spy.call_count == 0
+
+    # Unchanged re-scrape hits SQLite cache without invoking Ollama
+    second = scoring_engine.evaluate_job_hybrid(
+        job_factory(id="rescraped_id"),
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        gemini_api_key="test-key",
+        ollama_model="qwen2.5:7b",
+    )
+    assert second.layer_reached == 2
+    assert second.used_cache is True
+    assert second.cache_evaluator == "ollama"
+    assert ollama_spy.call_count == 1
+    assert gemini_spy.call_count == 0
+
+    # force=True bypasses cache and invokes Ollama again
+    forced = scoring_engine.evaluate_job_hybrid(
+        job_factory(id="forced_id"),
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        force=True,
+        gemini_api_key="test-key",
+        ollama_model="qwen2.5:7b",
+    )
+    assert forced.layer_reached == 2
+    assert forced.used_cache is False
+    assert ollama_spy.call_count == 2
+
+
+def test_hybrid_funnel_escalates_to_gemini_structured_output_and_caches(
+    tmp_db: DatabaseManager,
+    demo_profile: dict[str, Any],
+    demo_criteria: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_MIN_LOCAL_SCORE", raising=False)
+    monkeypatch.delenv("GEMINI_ENABLE_SEARCH_GROUNDING", raising=False)
+
+    criteria = dict(demo_criteria)
+    criteria["gemini_min_local_score"] = 60
+    criteria["gemini_enable_search_grounding"] = False
+
+    ollama_ext = LLMJobExtraction(
+        mandatory_skills=["C#", ".NET", "ASP.NET Core", "SQL Server", "Git"],
+        is_entry_level_or_trainee=True,
+        mandatory_languages=["English"],
+        work_modality=WorkModality.HYBRID,
+    )
+    ollama_spy = MagicMock(return_value=ollama_ext)
+    monkeypatch.setattr(ollama_evaluator, "extract_job_facts_ollama", ollama_spy)
+
+    gemini_session = MagicMock()
+    gemini_resp = MagicMock()
+    gemini_resp.raise_for_status.return_value = None
+    gemini_resp.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": (
+                                '{"mandatory_skills": ["C#", ".NET", "SQL Server"], '
+                                '"is_entry_level_or_trainee": true, '
+                                '"mandatory_languages": ["English"], '
+                                '"work_modality": "HYBRID", '
+                                '"primary_stack": "C# / .NET / SQL Server", '
+                                '"cover_letter_company_hook": "Grounded hook."}'
+                            )
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    gemini_session.post.return_value = gemini_resp
+    monkeypatch.setattr(gemini_evaluator, "get_gemini_session", lambda: gemini_session)
+
+    job = job_factory()
+    res = scoring_engine.evaluate_job_hybrid(
+        job,
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+    )
+    assert res.layer_reached == 3
+    assert res.used_cache is False
+    assert res.job.evaluated_by_cloud is True
+    assert res.job.ai_model == "Gemini (gemini-2.5-flash)"
+    assert gemini_session.post.call_count == 1
+    sent_body = gemini_session.post.call_args.kwargs["json"]
+    assert "tools" not in sent_body
+    assert sent_body["generationConfig"]["responseMimeType"] == "application/json"
+    assert "responseSchema" in sent_body["generationConfig"]
+
+    # Second run hits both Ollama and Gemini caches
+    cached = scoring_engine.evaluate_job_hybrid(
+        job.model_copy(deep=True),
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+    )
+    assert cached.layer_reached == 3
+    assert cached.used_cache is True
+    assert cached.cache_evaluator == "gemini"
+    assert gemini_session.post.call_count == 1
+
+    # Env var threshold override raises bar above local score and skips Gemini
+    monkeypatch.setenv("GEMINI_MIN_LOCAL_SCORE", "99")
+    skipped = scoring_engine.evaluate_job_hybrid(
+        job.model_copy(deep=True),
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        force=True,
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+    )
+    assert skipped.layer_reached == 2
+    assert gemini_session.post.call_count == 1
+
+
+def test_gemini_search_grounding_separate_call_and_graceful_degradation(
+    demo_profile: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = MagicMock()
+    grounding_resp = MagicMock()
+    grounding_resp.raise_for_status.return_value = None
+    grounding_resp.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [{"text": "Acme Tech builds distributed cloud telemetry systems."}]
+                }
+            }
+        ]
+    }
+    structured_resp = MagicMock()
+    structured_resp.raise_for_status.return_value = None
+    structured_resp.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": (
+                                '{"mandatory_skills": ["C#"], '
+                                '"cover_letter_company_hook": "Telemetry platform hook."}'
+                            )
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    session.post.side_effect = [grounding_resp, structured_resp]
+    monkeypatch.setattr(gemini_evaluator, "get_gemini_session", lambda: session)
+
+    job = job_factory()
+    ext = gemini_evaluator.extract_job_facts_gemini(
+        job,
+        demo_profile,
+        api_key="test-key",
+        enable_search_grounding=True,
+    )
+    assert ext.cover_letter_company_hook == "Telemetry platform hook."
+    assert session.post.call_count == 2
+
+    first_body = session.post.call_args_list[0].kwargs["json"]
+    second_body = session.post.call_args_list[1].kwargs["json"]
+    assert first_body["tools"] == [{"google_search": {}}]
+    assert "responseSchema" not in first_body.get("generationConfig", {})
+    assert "tools" not in second_body
+    assert "responseSchema" in second_body["generationConfig"]
+    prompt_text = second_body["contents"][0]["parts"][0]["text"]
+    assert "Acme Tech builds distributed cloud telemetry systems." in prompt_text
+
+    # Grounding failure degrades gracefully without failing structured extraction
+    session.post.reset_mock()
+    session.post.side_effect = [requests.Timeout("search timeout"), structured_resp]
+    ext_degraded = gemini_evaluator.extract_job_facts_gemini(
+        job,
+        demo_profile,
+        api_key="test-key",
+        enable_search_grounding=True,
+    )
+    assert ext_degraded.mandatory_skills == ["C#"]
+    assert session.post.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "gemini_side_effect",
+    [
+        requests.HTTPError("429 Too Many Requests"),
+        requests.Timeout("Gemini read timeout"),
+        ValueError("malformed JSON payload"),
+    ],
+)
+def test_hybrid_funnel_graceful_fallback_on_gemini_errors(
+    tmp_db: DatabaseManager,
+    demo_profile: dict[str, Any],
+    demo_criteria: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+    gemini_side_effect: Exception,
+) -> None:
+    monkeypatch.delenv("GEMINI_MIN_LOCAL_SCORE", raising=False)
+    criteria = dict(demo_criteria)
+    criteria["gemini_min_local_score"] = 50
+
+    ollama_ext = LLMJobExtraction(
+        mandatory_skills=["C#", ".NET", "SQL Server"],
+        is_entry_level_or_trainee=True,
+        mandatory_languages=["English"],
+        work_modality=WorkModality.HYBRID,
+    )
+    monkeypatch.setattr(
+        ollama_evaluator, "extract_job_facts_ollama", MagicMock(return_value=ollama_ext)
+    )
+    monkeypatch.setattr(
+        gemini_evaluator, "extract_job_facts_gemini", MagicMock(side_effect=gemini_side_effect)
+    )
+
+    res = scoring_engine.evaluate_job_hybrid(
+        job_factory(),
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        gemini_api_key="test-key",
+        ollama_model="qwen2.5:7b",
+    )
+    assert res.layer_reached == 2
+    assert res.job.evaluated_by_llm is True
+    assert res.job.evaluated_by_cloud is False
+    assert "gemini_fallback" in res.fallback_reason
+
+
+def test_hybrid_funnel_missing_key_and_ollama_error_fallback(
+    tmp_db: DatabaseManager,
+    demo_profile: dict[str, Any],
+    demo_criteria: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_MIN_LOCAL_SCORE", raising=False)
+    criteria = dict(demo_criteria)
+    criteria["gemini_min_local_score"] = 50
+
+    ollama_ext = LLMJobExtraction(
+        mandatory_skills=["C#", ".NET", "SQL Server"],
+        is_entry_level_or_trainee=True,
+        mandatory_languages=["English"],
+        work_modality=WorkModality.HYBRID,
+    )
+    monkeypatch.setattr(
+        ollama_evaluator, "extract_job_facts_ollama", MagicMock(return_value=ollama_ext)
+    )
+
+    no_key = scoring_engine.evaluate_job_hybrid(
+        job_factory(),
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        gemini_api_key="",
+    )
+    assert no_key.layer_reached == 2
+    assert "gemini_api_key_missing" in no_key.fallback_reason
+
+    placeholder = scoring_engine.evaluate_job_hybrid(
+        job_factory(),
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        gemini_api_key="your_gemini_api_key_here",
+    )
+    assert placeholder.layer_reached == 2
+    assert "gemini_api_key_missing" in placeholder.fallback_reason
+
+    # Ollama failure falls back to deterministic scoring cleanly
+    monkeypatch.setattr(
+        ollama_evaluator,
+        "extract_job_facts_ollama",
+        MagicMock(side_effect=requests.ConnectionError("ollama down")),
+    )
+    det_fb = scoring_engine.evaluate_job_hybrid(
+        job_factory(
+            id="det_fb",
+            title="Junior Python Backend Developer",
+            description="Build FastAPI microservices in Porto using Python, SQL, and Git.",
+        ),
+        demo_profile,
+        criteria,
+        db=tmp_db,
+        gemini_api_key="",
+    )
+    assert det_fb.layer_reached == 2
+    assert det_fb.job.evaluated_by_llm is False
+    assert det_fb.job.ai_model == "Deterministic Engine"
+    assert "ollama_fallback" in det_fb.fallback_reason
