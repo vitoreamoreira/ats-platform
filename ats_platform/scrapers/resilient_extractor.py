@@ -21,7 +21,21 @@ logger = get_logger("ats_platform.extractor")
 
 _THREAD_LOCAL = threading.local()
 
-_BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
+_BLOCKED_HOSTNAMES: frozenset[str] = frozenset(
+    {"localhost", "ip6-localhost", "ip6-loopback", "broadcasthost"}
+)
+_BLOCKED_HOST_SUFFIXES: tuple[str, ...] = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".localdomain",
+    ".home.arpa",
+)
+_IPV6_IPV4_COMPAT_NET = ipaddress.IPv6Network("::/96")
+_IPV6_NAT64_WELL_KNOWN_NET = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV6_NAT64_LOCAL_NET = ipaddress.IPv6Network("64:ff9b:1::/48")
+_NUMERIC_IP_LABEL_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|\d+)$")
+_JSONLD_TYPE_RE = re.compile(r"^\s*application/ld\+json\b", re.IGNORECASE)
 
 _DEFAULT_HEADERS: dict[str, str] = {
     "User-Agent": (
@@ -62,10 +76,26 @@ def get_http_session() -> requests.Session:
     return get_thread_http_session()
 
 
-def _is_disallowed_ip(ip_text: str) -> bool:
-    addr = ipaddress.ip_address(ip_text)
+def _is_disallowed_ip_obj(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if an IP address is non-global, internal, mapped-internal, or transitional."""
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return _is_disallowed_ip_obj(addr.ipv4_mapped)
+        if addr.sixtofour is not None:
+            return True
+        if addr.teredo is not None:
+            return True
+        if addr in _IPV6_NAT64_LOCAL_NET:
+            return True
+        if addr in _IPV6_NAT64_WELL_KNOWN_NET:
+            embedded_v4 = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+            return _is_disallowed_ip_obj(embedded_v4)
+        if addr in _IPV6_IPV4_COMPAT_NET:
+            return True
+
     return (
-        addr.is_private
+        not addr.is_global
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_multicast
@@ -74,45 +104,86 @@ def _is_disallowed_ip(ip_text: str) -> bool:
     )
 
 
+def _is_disallowed_ip(ip_text: str) -> bool:
+    cleaned = ip_text.split("%", 1)[0].strip()
+    addr = ipaddress.ip_address(cleaned)
+    return _is_disallowed_ip_obj(addr)
+
+
 def validate_public_http_url(url: str) -> str:
     """
     Validate that a URL uses http/https and resolves only to public IP addresses,
-    mitigating SSRF against loopback, link-local, or private network services.
+    mitigating SSRF against loopback, link-local, CGNAT, NAT64, mapped-IPv6, or
+    private network services.
     """
     raw = (url or "").strip()
+    if not raw:
+        raise ValueError("URL is empty.")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in raw):
+        raise ValueError("URL contains disallowed control or whitespace characters.")
+
     parsed = urlparse(raw)
-    if parsed.scheme.lower() not in ("http", "https"):
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
         raise ValueError(f"Unsupported URL scheme: '{parsed.scheme or 'none'}'.")
-    hostname = (parsed.hostname or "").strip().lower()
+
+    if (
+        "\\" in parsed.netloc
+        or "@" in parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError("URL credentials or ambiguous authority characters are not allowed.")
+
+    # Accessing parsed.port validates numeric range (0..65535) and rejects malformed ports.
+    port = parsed.port or (443 if scheme == "https" else 80)
+
+    raw_host = (parsed.hostname or "").strip().lower()
+    if "%" in raw_host:
+        raise ValueError("IPv6 zone/scope identifiers are not allowed.")
+    hostname = raw_host.rstrip(".")
     if not hostname:
         raise ValueError("URL is missing a hostname.")
-    if hostname == "localhost" or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
+    if hostname in _BLOCKED_HOSTNAMES or hostname.endswith(_BLOCKED_HOST_SUFFIXES):
         raise ValueError(f"Blocked internal/local hostname: '{hostname}'.")
 
-    # Reject literal private/loopback IPs without DNS lookup
+    # Reject literal private/loopback/non-global IPs without DNS lookup.
     try:
-        if _is_disallowed_ip(hostname):
+        literal_addr = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal_addr = None
+
+    if literal_addr is not None:
+        if _is_disallowed_ip_obj(literal_addr):
             raise ValueError(f"Blocked non-public IP address: '{hostname}'.")
         return raw
-    except ValueError as exc:
-        if str(exc).startswith("Blocked"):
-            raise
+
+    # Reject obfuscated numeric IPv4 literals (octal, hex, dword integer, shorthand, empty labels).
+    labels = hostname.split(".")
+    if any(not lbl for lbl in labels) or all(_NUMERIC_IP_LABEL_RE.fullmatch(lbl) for lbl in labels):
+        raise ValueError(f"Blocked non-public or non-canonical IP literal: '{hostname}'.")
 
     try:
         infos = socket.getaddrinfo(
             hostname,
-            parsed.port or (443 if parsed.scheme == "https" else 80),
+            port,
             type=socket.SOCK_STREAM,
         )
-    except socket.gaierror as exc:
+    except (socket.gaierror, UnicodeError, OSError) as exc:
         raise ValueError(f"Unable to resolve hostname '{hostname}': {exc}") from exc
 
     if not infos:
         raise ValueError(f"No IP addresses resolved for hostname '{hostname}'.")
 
     for info in infos:
-        ip_str = str(info[4][0])
-        if _is_disallowed_ip(ip_str):
+        ip_str = str(info[4][0]).split("%", 1)[0].strip()
+        try:
+            resolved_addr = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise ValueError(
+                f"Blocked unparseable resolved IP '{ip_str}' for host '{hostname}'."
+            ) from exc
+        if _is_disallowed_ip_obj(resolved_addr):
             raise ValueError(f"Blocked non-public resolved IP '{ip_str}' for host '{hostname}'.")
     return raw
 
@@ -124,6 +195,11 @@ def safe_http_get(
     max_redirects: int = 5,
 ) -> SafeHttpResponse:
     """Perform an SSRF-checked HTTP GET with redirect validation and bounded body size."""
+    if max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer.")
+    if max_redirects < 0:
+        raise ValueError("max_redirects must be non-negative.")
+
     current_url = validate_public_http_url(url)
     session = get_thread_http_session()
 
@@ -131,7 +207,7 @@ def safe_http_get(
         resp = session.get(current_url, timeout=timeout, allow_redirects=False, stream=True)
         try:
             if resp.status_code in (301, 302, 303, 307, 308):
-                location = resp.headers.get("Location", "").strip()
+                location = str(resp.headers.get("Location") or "").strip()
                 if not location:
                     return SafeHttpResponse(status_code=resp.status_code, text="", url=current_url)
                 next_url = urljoin(current_url, location)
@@ -146,10 +222,17 @@ def safe_http_get(
                 remaining = max_bytes - read_total
                 if remaining <= 0:
                     break
-                chunks.append(chunk[:remaining])
-                read_total += min(len(chunk), remaining)
-            encoding = resp.encoding or "utf-8"
-            body_text = b"".join(chunks).decode(encoding, errors="replace")
+                piece = chunk[:remaining]
+                chunks.append(piece)
+                read_total += len(piece)
+                if read_total >= max_bytes:
+                    break
+            raw_bytes = b"".join(chunks)
+            encoding = str(resp.encoding or "utf-8").strip() or "utf-8"
+            try:
+                body_text = raw_bytes.decode(encoding, errors="replace")
+            except LookupError:
+                body_text = raw_bytes.decode("utf-8", errors="replace")
             return SafeHttpResponse(status_code=resp.status_code, text=body_text, url=current_url)
         finally:
             resp.close()
@@ -157,28 +240,51 @@ def safe_http_get(
     raise ValueError(f"Exceeded maximum redirects ({max_redirects}) for URL.")
 
 
+def _coerce_jsonld_text(val: Any) -> str:
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, dict):
+        for key in ("name", "@value", "text"):
+            nested = val.get(key)
+            if isinstance(nested, str) and nested.strip():
+                return nested.strip()
+        return ""
+    if isinstance(val, list):
+        parts = [_coerce_jsonld_text(item) for item in val]
+        return " ".join(p for p in parts if p).strip()
+    return ""
+
+
+def _is_job_posting_type(item_type: Any) -> bool:
+    if isinstance(item_type, str):
+        return "jobposting" in item_type.lower()
+    if isinstance(item_type, list):
+        return any(isinstance(t, str) and "jobposting" in t.lower() for t in item_type)
+    return False
+
+
 def _find_job_posting_jsonld(soup: BeautifulSoup) -> dict[str, Any] | None:
-    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+    for script in soup.find_all("script", attrs={"type": _JSONLD_TYPE_RE}):
         raw = script.string or script.get_text()
         if not raw:
             continue
         try:
             data = json.loads(raw)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
 
         candidates: list[dict[str, Any]] = []
         if isinstance(data, dict):
-            if "@graph" in data and isinstance(data["@graph"], list):
-                candidates.extend(x for x in data["@graph"] if isinstance(x, dict))
+            graph = data.get("@graph")
+            if isinstance(graph, list):
+                candidates.extend(x for x in graph if isinstance(x, dict))
             else:
                 candidates.append(data)
         elif isinstance(data, list):
             candidates.extend(x for x in data if isinstance(x, dict))
 
         for item in candidates:
-            item_type = str(item.get("@type") or "").lower()
-            if "jobposting" in item_type:
+            if _is_job_posting_type(item.get("@type")):
                 return item
     return None
 
@@ -188,13 +294,15 @@ def extract_job_details_from_url(url: str, timeout: float = 15.0) -> tuple[str, 
     Fetch a job URL and extract `(title, company, cleaned_description)`.
     Prioritizes schema.org JobPosting JSON-LD and falls back to DOM main/article extraction.
     """
-    if not url or not url.startswith("http"):
+    if not url:
+        return "", "", ""
+    if urlparse(url.strip()).scheme.lower() not in ("http", "https"):
         return "", "", ""
 
     resp = safe_http_get(url, timeout=timeout, max_bytes=2_000_000)
     if resp.status_code >= 400:
         raise requests.HTTPError(f"HTTP {resp.status_code} for URL '{resp.url}'.")
-    html_text = resp.text or ""
+    html_text = (resp.text or "").replace("\x00", "")
     if not html_text:
         return "", "", ""
 
@@ -206,13 +314,9 @@ def extract_job_details_from_url(url: str, timeout: float = 15.0) -> tuple[str, 
     description = ""
 
     if jsonld:
-        title = str(jsonld.get("title") or "").strip()
-        org = jsonld.get("hiringOrganization")
-        if isinstance(org, dict):
-            company = str(org.get("name") or "").strip()
-        elif isinstance(org, str):
-            company = org.strip()
-        raw_desc = str(jsonld.get("description") or "").strip()
+        title = _coerce_jsonld_text(jsonld.get("title"))
+        company = _coerce_jsonld_text(jsonld.get("hiringOrganization"))
+        raw_desc = _coerce_jsonld_text(jsonld.get("description"))
         if raw_desc:
             description = clean_description_boilerplate(raw_desc)
 

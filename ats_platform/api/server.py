@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ats_platform.ai.gemini_evaluator import evaluate_job_with_gemini, generate_interview_prep
 from ats_platform.ai.ollama_evaluator import (
@@ -19,7 +22,12 @@ from ats_platform.ai.ollama_evaluator import (
 )
 from ats_platform.ai.scoring_engine import apply_evaluation_to_job, evaluate_job_hybrid
 from ats_platform.ai.semantic_matcher import compute_semantic_match
-from ats_platform.api.workers import VALID_WORKER_ACTIONS, SSEBroadcaster, WorkerManager
+from ats_platform.api.workers import (
+    VALID_WORKER_ACTIONS,
+    SSEBroadcaster,
+    WorkerManager,
+    sanitize_error_message,
+)
 from ats_platform.core.config import (
     APPLICATIONS_DIR,
     ATS_HOST,
@@ -28,7 +36,9 @@ from ats_platform.core.config import (
     OLLAMA_MODEL,
     WEB_DIR,
     ensure_runtime_directories,
+    get_gemini_min_local_score,
     get_logger,
+    is_gemini_search_grounding_enabled,
     load_candidate_profile,
     load_evaluation_criteria,
 )
@@ -47,18 +57,174 @@ from ats_platform.scrapers.resilient_extractor import reextract_job_from_url
 logger = get_logger("ats_platform.api")
 
 _ALLOWED_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "testserver"})
+_ALLOWED_ORIGIN_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+_VALID_DOC_TYPES: frozenset[str] = frozenset({"cv", "cover_letter"})
+_WINDOWS_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WINDOWS_DRIVE_REL_RE = re.compile(r"^[A-Za-z]:(?![\\/])")
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+_STATUS_ERROR_CODES: dict[int, str] = {
+    400: "bad_request",
+    403: "forbidden",
+    404: "not_found",
+    422: "validation_error",
+    500: "internal_error",
+    502: "bad_gateway",
+}
+
+
+def _status_error_code(status_code: int) -> str:
+    return _STATUS_ERROR_CODES.get(status_code, f"http_{status_code}")
+
+
+def _error_json(status_code: int, detail: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "error": _status_error_code(status_code),
+            "status_code": status_code,
+            "detail": sanitize_error_message(detail),
+        },
+    )
 
 
 def _is_allowed_origin(origin: str) -> bool:
-    clean = origin.strip().lower().rstrip("/")
+    clean = origin.strip()
+    if not clean or clean.lower() == "null":
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in clean):
+        return False
+    if "\\" in clean or "@" in clean:
+        return False
+    if clean.rstrip("/").endswith(":"):
+        return False
+
+    try:
+        parsed = urlsplit(clean)
+        port = parsed.port
+    except ValueError:
+        return False
+
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if hostname not in _ALLOWED_ORIGIN_HOSTS:
+        return False
+
+    host_token = f"[{hostname}]" if ":" in hostname else hostname
+    expected_netloc = f"{host_token}:{port}" if port is not None else host_token
+    return parsed.netloc.lower() == expected_netloc
+
+
+def _is_allowed_host(host_header: str) -> bool:
+    clean = host_header.strip()
     if not clean:
-        return True
-    for host in ("127.0.0.1", "localhost", "[::1]"):
-        if clean in (f"http://{host}", f"https://{host}") or clean.startswith(
-            (f"http://{host}:", f"https://{host}:")
-        ):
-            return True
-    return False
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in clean):
+        return False
+    if any(ch in clean for ch in ("@", "/", "\\", "?", "#")):
+        return False
+    if clean.endswith(":"):
+        return False
+
+    try:
+        parsed = urlsplit(f"//{clean}")
+        port = parsed.port
+    except ValueError:
+        return False
+
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path or parsed.query or parsed.fragment:
+        return False
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if hostname not in _ALLOWED_HOSTS:
+        return False
+
+    host_token = f"[{hostname}]" if ":" in hostname else hostname
+    expected_netloc = f"{host_token}:{port}" if port is not None else host_token
+    return parsed.netloc.lower() == expected_netloc
+
+
+def _resolve_confined_pdf_path(target: str) -> Path:
+    """Validate and resolve a generated PDF path strictly inside APPLICATIONS_DIR."""
+    raw = target.strip()
+    if not raw or "\x00" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise HTTPException(status_code=403, detail="Access denied: invalid document path.")
+    if raw.startswith(("\\\\", "//")):
+        raise HTTPException(
+            status_code=403, detail="Access denied: network/UNC paths are forbidden."
+        )
+    if _WINDOWS_DRIVE_REL_RE.match(raw):
+        raise HTTPException(
+            status_code=403, detail="Access denied: drive-relative paths are forbidden."
+        )
+    has_abs_drive = bool(_WINDOWS_DRIVE_ABS_RE.match(raw))
+    if ":" in (raw[2:] if has_abs_drive else raw):
+        raise HTTPException(
+            status_code=403, detail="Access denied: alternate data streams are forbidden."
+        )
+
+    candidate = Path(raw)
+    if ".." in candidate.parts:
+        raise HTTPException(
+            status_code=403, detail="Access denied: path traversal segments are forbidden."
+        )
+    stem_upper = candidate.stem.strip().upper()
+    if stem_upper in _WINDOWS_RESERVED_NAMES:
+        raise HTTPException(
+            status_code=403, detail="Access denied: reserved device names are forbidden."
+        )
+
+    try:
+        allowed_root = APPLICATIONS_DIR.resolve()
+        if candidate.is_symlink():
+            raise HTTPException(
+                status_code=403, detail="Access denied: symlink document paths are forbidden."
+            )
+        # Reject symlinked intermediate directories inside allowed_root before resolving.
+        for parent in candidate.parents:
+            if parent.is_symlink():
+                raise HTTPException(
+                    status_code=403,
+                    detail="Access denied: symlinked directory paths are forbidden.",
+                )
+            if parent == allowed_root:
+                break
+        resolved = candidate.resolve(strict=False)
+    except HTTPException:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise HTTPException(
+            status_code=403, detail="Access denied: unable to validate document path."
+        ) from exc
+
+    if resolved == allowed_root or not resolved.is_relative_to(allowed_root):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: document path outside applications directory.",
+        )
+    if resolved.suffix.lower() != ".pdf":
+        raise HTTPException(
+            status_code=403, detail="Access denied: only PDF artifacts may be downloaded."
+        )
+    if not resolved.is_file() or resolved.is_symlink():
+        raise HTTPException(status_code=404, detail="PDF file missing on disk.")
+    return resolved
 
 
 class ReevaluateRequest(BaseModel):
@@ -92,25 +258,41 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
         allow_headers=["*"],
     )
 
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        return _error_json(exc.status_code, str(exc.detail))
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        _request: Request, _exc: RequestValidationError
+    ) -> JSONResponse:
+        return _error_json(422, "Request validation failed.")
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_exception(_request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled server exception: %s", exc)
+        return _error_json(500, "An unexpected internal server error occurred.")
+
     @app.middleware("http")
     async def localhost_origin_lockdown(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        origin = request.headers.get("origin", "")
-        if origin and not _is_allowed_origin(origin):
-            return JSONResponse(
-                status_code=403,
-                content={"detail": f"Forbidden external origin: {origin}"},
-            )
+        origin_headers = request.headers.getlist("origin")
+        if len(origin_headers) > 1:
+            return _error_json(403, "Forbidden: multiple Origin headers are not allowed.")
+        if origin_headers:
+            origin = origin_headers[0]
+            if not _is_allowed_origin(origin):
+                return _error_json(403, f"Forbidden external origin: {origin}")
 
-        host_header = request.headers.get("host", "")
-        parsed_host = (urlsplit(f"//{host_header}").hostname or "").strip().lower()
-        if host_header and parsed_host not in _ALLOWED_HOSTS:
-            return JSONResponse(
-                status_code=403,
-                content={"detail": f"Forbidden host header: {host_header}"},
-            )
+        host_headers = request.headers.getlist("host")
+        if len(host_headers) > 1:
+            return _error_json(403, "Forbidden: multiple Host headers are not allowed.")
+        if host_headers:
+            host_header = host_headers[0]
+            if not _is_allowed_host(host_header):
+                return _error_json(403, f"Forbidden host header: {host_header}")
 
         return await call_next(request)
 
@@ -138,6 +320,11 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
             "ollama_model_installed": ollama_model_ok,
             "ollama_model": OLLAMA_MODEL,
             "gemini_configured": gemini_configured,
+            "hybrid_funnel": {
+                "layers": 3,
+                "gemini_min_local_score": get_gemini_min_local_score(),
+                "search_grounding_enabled": is_gemini_search_grounding_enabled(),
+            },
             "workers": worker_manager.get_all_states(),
             "kpis": kpis.model_dump(),
         }
@@ -236,37 +423,33 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
                 "job": persisted.model_dump(),
                 "cv_pages": artifacts.cv_pages,
                 "cover_letter_pages": artifacts.cover_letter_pages,
-                "output_dir": str(artifacts.output_dir),
+                "output_dir": artifacts.output_dir.name,
             }
         except FileNotFoundError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=400, detail="Tectonic LaTeX compiler binary was not found."
+            ) from exc
         except Exception as exc:
             logger.exception("Application generation failed for %s: %s", job_id, exc)
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=sanitize_error_message(str(exc)) or "Application PDF generation failed.",
+            ) from exc
 
     @app.get("/api/job/{job_id}/download/{doc_type}")
     def download_application_pdf(job_id: str, doc_type: str) -> FileResponse:
+        if doc_type not in _VALID_DOC_TYPES:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid document type. Expected 'cv' or 'cover_letter'.",
+            )
         job = db.get_job_by_id(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
-        target = (
-            job.cv_path
-            if doc_type == "cv"
-            else job.cover_letter_path
-            if doc_type == "cover_letter"
-            else ""
-        )
+        target = job.cv_path if doc_type == "cv" else job.cover_letter_path
         if not target:
             raise HTTPException(status_code=404, detail="Document has not been generated yet.")
-        path = Path(target).resolve()
-        allowed_root = APPLICATIONS_DIR.resolve()
-        if not path.is_relative_to(allowed_root):
-            raise HTTPException(
-                status_code=403,
-                detail="Access denied: document path outside applications directory.",
-            )
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail="PDF file missing on disk.")
+        path = _resolve_confined_pdf_path(target)
         return FileResponse(path=str(path), media_type="application/pdf", filename=path.name)
 
     @app.post("/api/job/{job_id}/reextract")
@@ -280,7 +463,10 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
             broadcaster.publish("job_updated", {"id": persisted.id})
             return persisted.model_dump()
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Failed to fetch URL: {exc}") from exc
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to fetch URL: {sanitize_error_message(str(exc))}",
+            ) from exc
 
     @app.post("/api/job/{job_id}/revaluate")
     def revaluate_job(job_id: str, payload: ReevaluateRequest | None = None) -> dict[str, Any]:
