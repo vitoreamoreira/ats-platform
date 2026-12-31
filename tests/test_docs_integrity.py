@@ -3,7 +3,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from scripts.generate_changelog import validate_changelog_file
+
 ROOT_DIR: Path = Path(__file__).resolve().parent.parent
+CHANGELOG_PATH: Path = ROOT_DIR / "CHANGELOG.md"
 DOCS_DIR: Path = ROOT_DIR / "docs"
 REQUIRED_DOCS: tuple[str, ...] = (
     "ARCHITECTURE.md",
@@ -273,3 +276,20 @@ def test_docs_integrity_validators_catch_synthetic_defects() -> None:
 
     _, empty_errs = _validate_mermaid_blocks("```mermaid\n%% comment only\n```\n")
     assert any("empty mermaid" in e for e in empty_errs)
+
+
+def test_changelog_exists_and_meets_integrity_standards() -> None:
+    assert CHANGELOG_PATH.is_file(), f"Missing required CHANGELOG.md: {CHANGELOG_PATH}"
+    content = CHANGELOG_PATH.read_text(encoding="utf-8")
+    assert len(content.strip()) >= 200, "CHANGELOG.md appears unexpectedly short"
+
+    privacy_violations = _find_pii_forbidden_or_dash_violations(content)
+    assert not privacy_violations, "Privacy/style violations in CHANGELOG.md:\n" + "\n".join(
+        privacy_violations
+    )
+
+    structure_violations = validate_changelog_file(CHANGELOG_PATH)
+    assert not structure_violations, (
+        "Keep a Changelog validation violations in CHANGELOG.md:\n"
+        + "\n".join(structure_violations)
+    )
