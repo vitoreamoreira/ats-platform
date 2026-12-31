@@ -10,10 +10,20 @@ from typing import Any
 
 import requests
 
-from ats_platform.ai.gemini_evaluator import evaluate_job_with_gemini
+from ats_platform.ai.gemini_evaluator import (
+    clear_last_gemini_usage,
+    consume_last_gemini_usage,
+    evaluate_job_with_gemini,
+)
 from ats_platform.ai.ollama_evaluator import check_ollama_model_ready, evaluate_job_with_ollama
+from ats_platform.ai.scoring_engine import (
+    GeminiRunBudget,
+    evaluate_job_hybrid,
+    get_valid_cached_extraction,
+)
 from ats_platform.core.config import (
     GEMINI_API_KEY,
+    GEMINI_MODEL,
     OLLAMA_MODEL,
     get_logger,
     load_candidate_profile,
@@ -379,14 +389,51 @@ class WorkerManager:
                     f"Run 'ollama pull {OLLAMA_MODEL}' first."
                 )
 
+        budget = GeminiRunBudget.from_criteria(criteria) if use_cloud else None
+        if use_cloud:
+            stats["gemini_calls"] = 0
+            stats["gemini_fallbacks"] = 0
+            stats["gemini_tokens"] = 0
+
         for idx, job in enumerate(pending, start=1):
             if should_cancel():
                 break
             try:
-                if use_cloud:
-                    updated = evaluate_job_with_gemini(
-                        job, profile, criteria, db=self.db, force=False
-                    )
+                if use_cloud and budget is not None:
+                    cached_cloud = get_valid_cached_extraction(self.db, job, "gemini", GEMINI_MODEL)
+                    if cached_cloud is not None:
+                        updated = evaluate_job_with_gemini(
+                            job, profile, criteria, db=self.db, force=False
+                        )
+                        budget.record_cache_hit()
+                    elif budget.try_acquire():
+                        clear_last_gemini_usage()
+                        updated = evaluate_job_with_gemini(
+                            job, profile, criteria, db=self.db, force=False
+                        )
+                        budget.record_usage(consume_last_gemini_usage())
+                    else:
+                        logger.warning(
+                            "Gemini per-run budget cap reached in worker '%s'; "
+                            "falling back to Layer 2 local evaluation | "
+                            "job_id=%s calls_made=%d max_calls=%d",
+                            action,
+                            job.id,
+                            budget.calls_made,
+                            budget.max_calls,
+                        )
+                        updated = evaluate_job_hybrid(
+                            job,
+                            profile,
+                            criteria,
+                            db=self.db,
+                            force=False,
+                            allow_ollama=True,
+                            allow_gemini=False,
+                        ).job
+                    stats["gemini_calls"] = budget.calls_made
+                    stats["gemini_fallbacks"] = budget.fallback_count
+                    stats["gemini_tokens"] = budget.total_tokens
                 else:
                     updated = evaluate_job_with_ollama(
                         job, profile, criteria, db=self.db, force=False
@@ -415,6 +462,20 @@ class WorkerManager:
                 message=f"Evaluated {idx}/{len(pending)}: {job.company} - {job.title}",
                 progress=dict(stats),
                 run_id=run_id,
+            )
+
+        if use_cloud and budget is not None:
+            logger.info(
+                "Worker '%s' Gemini telemetry | calls=%d/%d cache_hits=%d fallbacks=%d "
+                "prompt_tokens=%d candidates_tokens=%d total_tokens=%d",
+                action,
+                budget.calls_made,
+                budget.max_calls,
+                budget.cache_hits,
+                budget.fallback_count,
+                budget.prompt_tokens,
+                budget.candidates_tokens,
+                budget.total_tokens,
             )
 
         if stats["processed"] == 0 and stats["errors"] > 0:

@@ -18,6 +18,7 @@ from ats_platform.core.repositories import (
 )
 from ats_platform.core.repositories import (
     ApplicationsRepository,
+    CacheStats,
     EvaluationCacheRepository,
     JobsRepository,
     MigrationsRepository,
@@ -153,6 +154,28 @@ class DatabaseManager:
     ) -> None:
         """Persist a normalized JSON LLM extraction payload keyed by content hash and model."""
         self.cache_repo.upsert(description_hash, evaluator, model_name, payload)
+
+    def get_llm_cache_stats(self) -> CacheStats:
+        """Return llm_evaluation_cache total entry count and breakdown by (evaluator, model_name)."""
+        return self.cache_repo.get_stats()
+
+    def prune_llm_cache(
+        self,
+        *,
+        max_age_days: int | None = 30,
+        max_entries: int | None = None,
+        dry_run: bool = False,
+    ) -> int:
+        """Prune or preview prunable entries in llm_evaluation_cache."""
+        if dry_run:
+            return self.cache_repo.count_prunable(
+                max_age_days=max_age_days,
+                max_entries=max_entries,
+            )
+        return self.cache_repo.prune(
+            max_age_days=max_age_days,
+            max_entries=max_entries,
+        )
 
     def get_dashboard_kpis(self) -> DashboardKPIs:
         return self.applications_repo.get_dashboard_kpis()

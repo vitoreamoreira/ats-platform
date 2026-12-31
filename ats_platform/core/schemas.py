@@ -292,3 +292,38 @@ class PaginatedJobsResponse(BaseModel):
     page_size: int
     total_pages: int
     kpis: DashboardKPIs | None = None
+
+
+class CandidateIdentificationConfig(BaseModel):
+    """Minimal validated candidate identity block for config readiness checks."""
+
+    model_config = ConfigDict(extra="allow")
+
+    full_name: str = Field(min_length=1)
+    email: str = Field(min_length=1)
+    location: str = ""
+
+
+class CandidateProfileConfig(BaseModel):
+    """Read-only validation schema for candidate_profile JSON files."""
+
+    model_config = ConfigDict(extra="allow")
+
+    identification: CandidateIdentificationConfig
+    education: dict[str, Any] = Field(default_factory=dict)
+    technical_skills: dict[str, Any] = Field(default_factory=dict)
+
+
+class EvaluationCriteriaConfig(BaseModel):
+    """Read-only validation schema for evaluation_criteria JSON files."""
+
+    model_config = ConfigDict(extra="allow")
+
+    tech_domains: dict[str, Any] = Field(min_length=1)
+    max_experience_years: float = Field(default=3.0, ge=0.0, le=30.0)
+    min_approval_score: int = Field(default=65, ge=0, le=100)
+    gemini_min_local_score: int = Field(default=70, ge=0, le=100)
+    gemini_enable_search_grounding: bool = False
+    gemini_max_calls_per_run: int = Field(default=25, ge=0)
+    geographic_rules: dict[str, Any] = Field(default_factory=dict)
+    knockout_languages: dict[str, Any] = Field(default_factory=dict)

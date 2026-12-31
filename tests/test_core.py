@@ -669,3 +669,23 @@ def test_db_llm_evaluation_cache_table_and_crud(tmp_db: DatabaseManager) -> None
             ("{bad json", desc_hash),
         )
     assert tmp_db.get_cached_llm_evaluation(desc_hash, "ollama", "qwen2.5:7b") is None
+
+
+def test_get_gemini_max_calls_per_run_defaults_and_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GEMINI_MAX_CALLS_PER_RUN", raising=False)
+    assert config.get_gemini_max_calls_per_run() == 25
+    assert config.get_gemini_max_calls_per_run({"gemini_max_calls_per_run": 10}) == 10
+    assert config.get_gemini_max_calls_per_run({"gemini_max_calls_per_run": "7"}) == 7
+    assert config.get_gemini_max_calls_per_run({"gemini_max_calls_per_run": -3}) == 0
+    assert config.get_gemini_max_calls_per_run({"gemini_max_calls_per_run": True}) == 25
+
+    monkeypatch.setenv("GEMINI_MAX_CALLS_PER_RUN", "4")
+    assert config.get_gemini_max_calls_per_run({"gemini_max_calls_per_run": 99}) == 4
+
+    monkeypatch.setenv("GEMINI_MAX_CALLS_PER_RUN", "0")
+    assert config.get_gemini_max_calls_per_run({"gemini_max_calls_per_run": 99}) == 0
+
+    monkeypatch.setenv("GEMINI_MAX_CALLS_PER_RUN", "not-an-int")
+    assert config.get_gemini_max_calls_per_run({"gemini_max_calls_per_run": 12}) == 12

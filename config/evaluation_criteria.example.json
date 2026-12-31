@@ -118,6 +118,7 @@
   "min_ai_approval_score": 70,
   "gemini_min_local_score": 70,
   "gemini_enable_search_grounding": false,
+  "gemini_max_calls_per_run": 25,
   "salary_benchmarks": {
     "portugal": {
       "tier_1": {
