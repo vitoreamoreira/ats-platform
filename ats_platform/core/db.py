@@ -290,6 +290,18 @@ CREATE TRIGGER IF NOT EXISTS jobs_au AFTER UPDATE ON jobs BEGIN
     INSERT INTO jobs_fts(rowid, id, title, company, location, country, primary_stack, description, notes, matched_skills)
     VALUES (new.rowid, new.id, new.title, new.company, new.location, new.country, new.primary_stack, new.description, new.notes, new.matched_skills);
 END;
+
+CREATE TABLE IF NOT EXISTS llm_evaluation_cache (
+    description_hash TEXT NOT NULL,
+    evaluator TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (description_hash, evaluator, model_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_cache_created_at
+    ON llm_evaluation_cache (created_at DESC);
 """
 
 _UPSERT_SQL = """
@@ -838,6 +850,56 @@ class DatabaseManager:
         with self._lock, self.get_connection() as conn:
             cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
             return cur.rowcount > 0
+
+    def get_cached_llm_evaluation(
+        self,
+        description_hash: str,
+        evaluator: str,
+        model_name: str,
+    ) -> dict[str, Any] | None:
+        """Retrieve a cached structured LLM extraction payload if present and valid JSON."""
+        if not description_hash or not evaluator or not model_name:
+            return None
+        with self._lock, self.get_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT payload_json FROM llm_evaluation_cache
+                WHERE description_hash = ? AND evaluator = ? AND model_name = ?
+                LIMIT 1
+                """,
+                (description_hash, evaluator, model_name),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            parsed = json.loads(str(row["payload_json"]))
+        except (ValueError, TypeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    def store_cached_llm_evaluation(
+        self,
+        description_hash: str,
+        evaluator: str,
+        model_name: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """Persist a normalized JSON LLM extraction payload keyed by content hash and model."""
+        if not description_hash or not evaluator or not model_name:
+            return
+        normalized_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        with self._lock, self.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO llm_evaluation_cache (
+                    description_hash, evaluator, model_name, payload_json, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(description_hash, evaluator, model_name) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    created_at = excluded.created_at
+                """,
+                (description_hash, evaluator, model_name, normalized_json, _utc_now_str()),
+            )
 
     def get_dashboard_kpis(self) -> DashboardKPIs:
         sql = """

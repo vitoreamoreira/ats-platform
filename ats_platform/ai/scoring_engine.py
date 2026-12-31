@@ -1,9 +1,19 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from pydantic import ValidationError
+
+from ats_platform.core.config import (
+    GEMINI_MODEL,
+    OLLAMA_MODEL,
+    get_gemini_min_local_score,
+    get_logger,
+    is_gemini_search_grounding_enabled,
+)
 from ats_platform.core.schemas import (
     JobRecord,
     JobStatus,
@@ -12,8 +22,17 @@ from ats_platform.core.schemas import (
     RoleArchetype,
     WorkModality,
 )
-from ats_platform.core.text_cleaner import compute_location_tier, normalize_text
+from ats_platform.core.text_cleaner import (
+    compute_description_hash,
+    compute_location_tier,
+    normalize_text,
+)
 from ats_platform.domain.rules import DomainGateEvaluation, evaluate_domain_gates
+
+if TYPE_CHECKING:
+    from ats_platform.core.db import DatabaseManager
+
+logger = get_logger("ats_platform.scoring")
 
 _DEFAULT_KNOWN_TECH_TERMS: tuple[str, ...] = (
     "c#",
@@ -444,3 +463,200 @@ def apply_evaluation_to_job(
             job.pipeline_stage = PipelineStage.ARCHIVED
 
     return job.resolve_lifecycle_state()
+
+
+@dataclass(slots=True)
+class HybridEvaluationResult:
+    """Outcome summary returned by the 3-layer hybrid evaluation funnel (ADR-001)."""
+
+    job: JobRecord
+    layer_reached: int
+    used_cache: bool = False
+    cache_evaluator: str = ""
+    fallback_reason: str = ""
+
+
+def get_or_compute_cached_extraction(
+    job: JobRecord,
+    evaluator: str,
+    model_name: str,
+    extractor_fn: Callable[[], LLMJobExtraction],
+    db: DatabaseManager | None = None,
+    force: bool = False,
+) -> tuple[LLMJobExtraction, bool]:
+    """Return `(extraction, cache_hit)` using the SQLite description-hash cache unless `force=True`."""
+    desc_hash = compute_description_hash(job.title, job.company, job.description)
+    if db is not None and not force:
+        cached_payload = db.get_cached_llm_evaluation(desc_hash, evaluator, model_name)
+        if cached_payload is not None:
+            try:
+                return LLMJobExtraction.model_validate(cached_payload), True
+            except ValidationError as exc:
+                logger.warning(
+                    "Invalid cached LLM payload for %s/%s (%s); recomputing.",
+                    evaluator,
+                    model_name,
+                    exc,
+                )
+
+    extraction = extractor_fn()
+    if db is not None:
+        db.store_cached_llm_evaluation(
+            desc_hash,
+            evaluator,
+            model_name,
+            extraction.model_dump(mode="json"),
+        )
+    return extraction, False
+
+
+def evaluate_job_hybrid(
+    job: JobRecord,
+    profile: dict[str, Any],
+    criteria: dict[str, Any],
+    *,
+    db: DatabaseManager | None = None,
+    force: bool = False,
+    allow_ollama: bool = True,
+    allow_gemini: bool = True,
+    gemini_api_key: str | None = None,
+    ollama_model: str | None = None,
+    gemini_model: str | None = None,
+    enable_search_grounding: bool | None = None,
+) -> HybridEvaluationResult:
+    """
+    Execute the 3-layer hybrid evaluation funnel (ADR-001):
+    - Layer 1: Deterministic hard domain, seniority, language, and geography rules.
+    - Layer 2: Local semantic matching + local Ollama structured extraction (cached).
+    - Layer 3: Cloud Gemini structured extraction (+ optional Search Grounding, cached)
+      only when API key is configured and local score >= threshold.
+    """
+    max_years = float(criteria.get("max_experience_years", 3.0))
+    gate_eval = evaluate_domain_gates(job, max_experience_years=max_years)
+    if not gate_eval.passed:
+        rejected = apply_evaluation_to_job(
+            job=job,
+            profile=profile,
+            criteria=criteria,
+            extraction=None,
+            semantic_similarity=0.0,
+            ai_model_name="Deterministic Gate (Layer 1)",
+            evaluated_by_llm=False,
+            evaluated_by_cloud=False,
+        )
+        return HybridEvaluationResult(job=rejected, layer_reached=1)
+
+    from ats_platform.ai import gemini_evaluator, ollama_evaluator
+    from ats_platform.ai.semantic_matcher import compute_semantic_match
+
+    resolved_ollama_model = (ollama_model or OLLAMA_MODEL).strip()
+    resolved_gemini_model = (gemini_model or GEMINI_MODEL).strip()
+    grounding = (
+        is_gemini_search_grounding_enabled(criteria)
+        if enable_search_grounding is None
+        else enable_search_grounding
+    )
+    fallback_reasons: list[str] = []
+
+    sim, _ = compute_semantic_match(job.title, job.description)
+    local_extraction: LLMJobExtraction | None = None
+    local_used_cache = False
+
+    if allow_ollama:
+        try:
+            local_extraction, local_used_cache = get_or_compute_cached_extraction(
+                job=job,
+                evaluator="ollama",
+                model_name=resolved_ollama_model,
+                extractor_fn=lambda: ollama_evaluator.extract_job_facts_ollama(
+                    job, profile, model=resolved_ollama_model
+                ),
+                db=db,
+                force=force,
+            )
+        except Exception as exc:
+            logger.warning("Layer 2 Ollama fallback for %s: %s", job.id, exc)
+            fallback_reasons.append(f"ollama_fallback: {exc}")
+
+    local_job = apply_evaluation_to_job(
+        job=job.model_copy(deep=True),
+        profile=profile,
+        criteria=criteria,
+        extraction=local_extraction,
+        semantic_similarity=sim,
+        ai_model_name=(
+            f"Ollama ({resolved_ollama_model})"
+            if local_extraction is not None
+            else "Deterministic Engine"
+        ),
+        evaluated_by_llm=local_extraction is not None,
+        evaluated_by_cloud=False,
+    )
+
+    effective_key = (
+        gemini_api_key if gemini_api_key is not None else gemini_evaluator.GEMINI_API_KEY
+    ).strip()
+    has_gemini_key = bool(effective_key and effective_key != "your_gemini_api_key_here")
+    min_local_score = get_gemini_min_local_score(criteria)
+
+    qualifies_for_cloud = (
+        allow_gemini
+        and local_job.status != JobStatus.REJECTED
+        and local_job.compatibility_score >= min_local_score
+    )
+    if not qualifies_for_cloud or not has_gemini_key:
+        if qualifies_for_cloud and not has_gemini_key:
+            fallback_reasons.append("gemini_api_key_missing")
+        return HybridEvaluationResult(
+            job=local_job,
+            layer_reached=2,
+            used_cache=local_used_cache,
+            cache_evaluator="ollama" if local_used_cache else "",
+            fallback_reason="; ".join(fallback_reasons),
+        )
+
+    try:
+        cloud_extraction, cloud_used_cache = get_or_compute_cached_extraction(
+            job=local_job,
+            evaluator="gemini",
+            model_name=resolved_gemini_model,
+            extractor_fn=lambda: gemini_evaluator.extract_job_facts_gemini(
+                local_job,
+                profile,
+                api_key=effective_key,
+                model=resolved_gemini_model,
+                enable_search_grounding=grounding,
+            ),
+            db=db,
+            force=force,
+        )
+        cloud_job = apply_evaluation_to_job(
+            job=local_job.model_copy(deep=True),
+            profile=profile,
+            criteria=criteria,
+            extraction=cloud_extraction,
+            semantic_similarity=sim,
+            ai_model_name=f"Gemini ({resolved_gemini_model})",
+            evaluated_by_llm=True,
+            evaluated_by_cloud=True,
+        )
+        return HybridEvaluationResult(
+            job=cloud_job,
+            layer_reached=3,
+            used_cache=cloud_used_cache,
+            cache_evaluator="gemini" if cloud_used_cache else "",
+        )
+    except Exception as exc:
+        logger.warning(
+            "Layer 3 Gemini fallback to Layer 2 local result for %s: %s",
+            job.id,
+            exc,
+        )
+        fallback_reasons.append(f"gemini_fallback: {exc}")
+        return HybridEvaluationResult(
+            job=local_job,
+            layer_reached=2,
+            used_cache=local_used_cache,
+            cache_evaluator="ollama" if local_used_cache else "",
+            fallback_reason="; ".join(fallback_reasons),
+        )

@@ -17,7 +17,7 @@ from ats_platform.ai.ollama_evaluator import (
     evaluate_job_with_ollama,
     get_cached_ollama_status,
 )
-from ats_platform.ai.scoring_engine import apply_evaluation_to_job
+from ats_platform.ai.scoring_engine import apply_evaluation_to_job, evaluate_job_hybrid
 from ats_platform.ai.semantic_matcher import compute_semantic_match
 from ats_platform.api.workers import VALID_WORKER_ACTIONS, SSEBroadcaster, WorkerManager
 from ats_platform.core.config import (
@@ -64,6 +64,7 @@ def _is_allowed_origin(origin: str) -> bool:
 class ReevaluateRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     engine: str = "auto"
+    force: bool = True
 
 
 def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = False) -> FastAPI:
@@ -288,16 +289,28 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
 
         engine = (payload.engine if payload else "auto").lower()
+        force_flag = payload.force if payload is not None else True
         profile = load_candidate_profile(demo_mode=demo_mode)
         criteria = load_evaluation_criteria(demo_mode=demo_mode)
 
         try:
-            if engine == "gemini" or (
+            if engine == "hybrid" or (
                 engine == "auto" and GEMINI_API_KEY and GEMINI_API_KEY != "your_gemini_api_key_here"
             ):
-                updated = evaluate_job_with_gemini(job, profile, criteria)
+                updated = evaluate_job_hybrid(
+                    job,
+                    profile,
+                    criteria,
+                    db=db,
+                    force=force_flag,
+                    allow_ollama=check_ollama_health(timeout=1.5),
+                    allow_gemini=True,
+                    gemini_api_key=GEMINI_API_KEY,
+                ).job
+            elif engine == "gemini":
+                updated = evaluate_job_with_gemini(job, profile, criteria, db=db, force=force_flag)
             elif engine == "ollama" or (engine == "auto" and check_ollama_health(timeout=1.5)):
-                updated = evaluate_job_with_ollama(job, profile, criteria)
+                updated = evaluate_job_with_ollama(job, profile, criteria, db=db, force=force_flag)
             else:
                 sim, _ = compute_semantic_match(job.title, job.description)
                 updated = apply_evaluation_to_job(job, profile, criteria, semantic_similarity=sim)

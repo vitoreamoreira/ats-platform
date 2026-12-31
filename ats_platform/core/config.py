@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
+import re
 import sys
+import unicodedata
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -235,3 +238,92 @@ def load_evaluation_criteria(demo_mode: bool = False) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"Invalid evaluation criteria JSON structure in '{target_path}'.")
     return data
+
+
+_DEFAULT_NORTH_PT_LOCATIONS: tuple[str, ...] = (
+    "porto",
+    "braga",
+    "aveiro",
+    "vila real",
+    "viana do castelo",
+)
+_CONFIG_SPACE_RE = re.compile(r"\s+")
+
+
+def _normalize_config_token(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value)
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return _CONFIG_SPACE_RE.sub(" ", ascii_only.lower()).strip()
+
+
+@functools.lru_cache(maxsize=8)
+def _load_north_portugal_locations_cached(path_str: str, mtime_ns: int) -> tuple[str, ...]:
+    try:
+        data = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _DEFAULT_NORTH_PT_LOCATIONS
+    if not isinstance(data, dict):
+        return _DEFAULT_NORTH_PT_LOCATIONS
+    geo = data.get("geographic_rules")
+    if not isinstance(geo, dict):
+        return _DEFAULT_NORTH_PT_LOCATIONS
+    raw_locations = geo.get("north_districts_portugal")
+    if not isinstance(raw_locations, list):
+        return _DEFAULT_NORTH_PT_LOCATIONS
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in raw_locations:
+        token = _normalize_config_token(str(item))
+        if token and token not in seen:
+            seen.add(token)
+            normalized.append(token)
+    return tuple(normalized) if normalized else _DEFAULT_NORTH_PT_LOCATIONS
+
+
+def get_north_portugal_locations(demo_mode: bool = False) -> tuple[str, ...]:
+    """Return cached normalized Northern Portugal district/municipality tokens from criteria JSON."""
+    target_path = (
+        EVALUATION_CRITERIA_EXAMPLE_PATH
+        if (demo_mode or not EVALUATION_CRITERIA_PATH.is_file())
+        else EVALUATION_CRITERIA_PATH
+    )
+    if not target_path.is_file():
+        return _DEFAULT_NORTH_PT_LOCATIONS
+    try:
+        mtime_ns = target_path.stat().st_mtime_ns
+    except OSError:
+        return _DEFAULT_NORTH_PT_LOCATIONS
+    return _load_north_portugal_locations_cached(str(target_path), mtime_ns)
+
+
+def get_gemini_min_local_score(criteria: dict[str, Any] | None = None) -> int:
+    """Resolve the minimum local score required to escalate evaluation to Gemini Layer 3."""
+    env_raw = os.environ.get("GEMINI_MIN_LOCAL_SCORE", "").strip()
+    if env_raw:
+        try:
+            return max(0, min(100, int(env_raw)))
+        except ValueError:
+            pass
+    if criteria is not None:
+        raw_val = criteria.get("gemini_min_local_score")
+        if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+            return max(0, min(100, int(raw_val)))
+        if isinstance(raw_val, str) and raw_val.strip():
+            try:
+                return max(0, min(100, int(raw_val.strip())))
+            except ValueError:
+                pass
+    return 70
+
+
+def is_gemini_search_grounding_enabled(criteria: dict[str, Any] | None = None) -> bool:
+    """Resolve whether optional Gemini Google Search Grounding is enabled."""
+    env_raw = os.environ.get("GEMINI_ENABLE_SEARCH_GROUNDING", "").strip().lower()
+    if env_raw in ("1", "true", "yes", "on"):
+        return True
+    if env_raw in ("0", "false", "no", "off"):
+        return False
+    if criteria is not None:
+        return bool(criteria.get("gemini_enable_search_grounding", False))
+    return False

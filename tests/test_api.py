@@ -9,6 +9,7 @@ import pytest
 import requests
 from fastapi.testclient import TestClient
 
+from ats_platform.ai.scoring_engine import HybridEvaluationResult
 from ats_platform.api import server, workers
 from ats_platform.core.db import DatabaseManager
 from ats_platform.core.schemas import JobRecord, JobStatus, PipelineStage, WorkModality
@@ -139,6 +140,28 @@ def test_revaluate_interview_prep_and_reextract(
     monkeypatch.setattr(server, "evaluate_job_with_ollama", _boom)
     rev_fb = client.post("/api/job/ev1/revaluate", json={"engine": "ollama"})
     assert rev_fb.status_code == 200
+
+    # Explicit hybrid engine passes force flag through to evaluate_job_hybrid
+    captured: dict[str, Any] = {}
+
+    def _fake_hybrid(
+        job: JobRecord,
+        profile: dict[str, Any],
+        criteria: dict[str, Any],
+        **kwargs: Any,
+    ) -> HybridEvaluationResult:
+        captured.update(kwargs)
+        updated = job.model_copy(
+            update={"compatibility_score": 88, "evaluated_by_llm": True, "evaluated_by_cloud": True}
+        )
+        return HybridEvaluationResult(job=updated, layer_reached=3)
+
+    monkeypatch.setattr(server, "evaluate_job_hybrid", _fake_hybrid)
+    rev_hybrid = client.post("/api/job/ev1/revaluate", json={"engine": "hybrid", "force": True})
+    assert rev_hybrid.status_code == 200
+    assert rev_hybrid.json()["compatibility_score"] == 88
+    assert captured["force"] is True
+    assert captured["db"] is tmp_db
 
     # Offline interview prep dossier
     prep = client.post("/api/job/ev1/interview_prep")

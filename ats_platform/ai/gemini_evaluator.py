@@ -2,16 +2,27 @@ from __future__ import annotations
 
 import re
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from ats_platform.ai.scoring_engine import apply_evaluation_to_job
+from ats_platform.ai.scoring_engine import (
+    apply_evaluation_to_job,
+    get_or_compute_cached_extraction,
+)
 from ats_platform.ai.semantic_matcher import compute_semantic_match
-from ats_platform.core.config import GEMINI_API_KEY, GEMINI_MODEL, get_logger
+from ats_platform.core.config import (
+    GEMINI_API_KEY,
+    GEMINI_MODEL,
+    get_logger,
+    is_gemini_search_grounding_enabled,
+)
 from ats_platform.core.schemas import JobRecord, LLMJobExtraction
+
+if TYPE_CHECKING:
+    from ats_platform.core.db import DatabaseManager
 
 logger = get_logger("ats_platform.gemini")
 
@@ -76,21 +87,95 @@ def _strip_code_fences(raw: str) -> str:
     return cleaned.strip()
 
 
+def fetch_company_context_with_grounding(
+    company: str,
+    role_title: str = "",
+    location: str = "",
+    api_key: str | None = None,
+    model: str = GEMINI_MODEL,
+    timeout: float = 20.0,
+) -> str:
+    """
+    Fetch brief grounded company context in a separate lightweight call using
+    Google Search Grounding (without responseSchema to avoid API incompatibilities).
+    Gracefully returns an empty string on any error.
+    """
+    key = (api_key if api_key is not None else GEMINI_API_KEY).strip()
+    if not key or key == "your_gemini_api_key_here" or not company.strip():
+        return ""
+
+    prompt = (
+        f"Provide a brief factual summary (max 3 sentences) about the company '{company.strip()}'"
+        f"{f' in {location.strip()}' if location.strip() else ''}"
+        f"{f' relevant to a {role_title.strip()} applicant' if role_title.strip() else ''}: "
+        "its core product/domain and engineering focus."
+    )
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "tools": [{"google_search": {}}],
+        "generationConfig": {"temperature": 0.1},
+    }
+
+    try:
+        resp = get_gemini_session().post(
+            endpoint,
+            headers={"x-goog-api-key": key},
+            json=body,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        candidates = payload.get("candidates", []) if isinstance(payload, dict) else []
+        if not candidates:
+            return ""
+        parts = candidates[0].get("content", {}).get("parts", [])
+        text = "".join(str(p.get("text") or "") for p in parts).strip()
+        return text[:800]
+    except Exception as exc:
+        logger.warning(
+            "Gemini Search Grounding unavailable for '%s'; degrading gracefully: %s",
+            company,
+            exc,
+        )
+        return ""
+
+
 def extract_job_facts_gemini(
     job: JobRecord,
     profile: dict[str, Any],
     api_key: str | None = None,
     model: str = GEMINI_MODEL,
     timeout: float = 45.0,
+    enable_search_grounding: bool = False,
+    company_context: str = "",
 ) -> LLMJobExtraction:
     """Extract structured job facts using Gemini native responseSchema JSON output."""
-    key = (api_key or GEMINI_API_KEY).strip()
+    key = (api_key if api_key is not None else GEMINI_API_KEY).strip()
     if not key or key == "your_gemini_api_key_here":
         raise RuntimeError("GEMINI_API_KEY is not configured in .env.")
+
+    context_text = company_context.strip()
+    if enable_search_grounding and not context_text:
+        context_text = fetch_company_context_with_grounding(
+            company=job.company,
+            role_title=job.title,
+            location=job.location,
+            api_key=key,
+            model=model,
+        )
 
     whitelist = ", ".join(str(x) for x in profile.get("skill_whitelist", [])[:30])
     education = profile.get("education", {})
     degree = education.get("degree", "B.Sc. in Computer Engineering")
+
+    grounding_block = (
+        "\nGROUNDED COMPANY CONTEXT (use ONLY to enrich cover_letter_company_hook; "
+        "keep all requirements strictly grounded in the job posting):\n"
+        f"{context_text}\n"
+        if context_text
+        else ""
+    )
 
     prompt = (
         "You are an objective Technical Recruitment Fact Extractor.\n"
@@ -99,7 +184,8 @@ def extract_job_facts_gemini(
         f"CANDIDATE VERIFIED PROFILE:\n"
         f"- Degree: {degree}\n"
         f"- Verified Skills Whitelist: {whitelist}\n"
-        f"- Languages: Portuguese (Native), English (C1)\n\n"
+        f"- Languages: Portuguese (Native), English (C1)\n"
+        f"{grounding_block}\n"
         f"JOB POSTING:\n"
         f"- Title: {job.title}\n"
         f"- Company: {job.company}\n"
@@ -144,9 +230,30 @@ def evaluate_job_with_gemini(
     criteria: dict[str, Any],
     api_key: str | None = None,
     model: str = GEMINI_MODEL,
+    enable_search_grounding: bool | None = None,
+    db: DatabaseManager | None = None,
+    force: bool = False,
 ) -> JobRecord:
     """Run Gemini structured fact extraction followed by deterministic Python scoring."""
-    extraction = extract_job_facts_gemini(job, profile, api_key=api_key, model=model)
+    grounding = (
+        is_gemini_search_grounding_enabled(criteria)
+        if enable_search_grounding is None
+        else enable_search_grounding
+    )
+    extraction, _ = get_or_compute_cached_extraction(
+        job=job,
+        evaluator="gemini",
+        model_name=model,
+        extractor_fn=lambda: extract_job_facts_gemini(
+            job,
+            profile,
+            api_key=api_key,
+            model=model,
+            enable_search_grounding=grounding,
+        ),
+        db=db,
+        force=force,
+    )
     sim, _ = compute_semantic_match(job.title, job.description)
     return apply_evaluation_to_job(
         job=job,
@@ -168,7 +275,7 @@ def generate_interview_prep(
 ) -> str:
     """Generate a tailored technical & behavioral interview preparation dossier."""
     bio = profile.get("interview_prep_bio", {})
-    key = (api_key or GEMINI_API_KEY).strip()
+    key = (api_key if api_key is not None else GEMINI_API_KEY).strip()
     if key and key != "your_gemini_api_key_here":
         prompt = (
             "Create a concise, actionable technical interview preparation guide in clean Markdown (English).\n"

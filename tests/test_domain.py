@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
+from ats_platform.core import config
 from ats_platform.core.schemas import JobRecord, RoleArchetype, WorkModality
 from ats_platform.domain.rules import (
     check_domain_block,
@@ -195,12 +197,54 @@ def test_check_domain_block(title: str, description: str, expected_pass: bool) -
     assert result.passed is expected_pass
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Known Phase 2 bug: _IT_TITLE_WHITELIST_RE matches bare 'engineer' in 'Civil Engineer'",
+@pytest.mark.parametrize(
+    ("title", "description", "expected_pass"),
+    [
+        ("Civil Engineer", "Bridge design.", False),
+        ("Mechanical Engineer", "HVAC systems.", False),
+        ("Electrical Engineer", "High-voltage substations.", False),
+        ("Chemical Engineer", "Process plant safety.", False),
+        ("Industrial Engineer", "Factory floor optimization.", False),
+        ("Structural Engineer", "Concrete beam analysis.", False),
+        ("Junior Civil Engineer", "AutoCAD drafting.", False),
+        ("Senior Mechanical Engineer", "CAD assemblies.", False),
+        ("Software Engineer", "Build backend APIs.", True),
+        ("Junior Software Engineer", "Python and SQL.", True),
+        ("Backend Engineer", "C# and .NET Core.", True),
+        ("Data Engineer", "ETL pipelines.", True),
+        ("ML Engineer", "Train ranking models.", True),
+        ("Machine Learning Engineer", "Computer vision.", True),
+        ("DevOps Engineer", "CI/CD and Linux.", True),
+        ("Security Engineer", "AppSec reviews.", True),
+        ("Site Reliability Engineer", "Observability and SLOs.", True),
+        ("Cloud Engineer", "AWS infrastructure.", True),
+        ("Embedded Engineer", "Firmware in C/C++.", True),
+        ("Warehouse Software Engineer", "Logistics microservices.", True),
+    ],
 )
-def test_check_domain_block_civil_engineer_known_bug() -> None:
-    assert check_domain_block("Civil Engineer", "Bridge design.").passed is False
+def test_check_domain_block_non_it_vs_it_engineers(
+    title: str,
+    description: str,
+    expected_pass: bool,
+) -> None:
+    assert check_domain_block(title, description).passed is expected_pass
+
+
+def test_geographic_block_and_salary_benchmark_use_config_locations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    custom_criteria = tmp_path / "criteria_geo.json"
+    custom_criteria.write_text(
+        '{"geographic_rules": {"north_districts_portugal": ["Porto", "Vila Verde Custom"]}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "EVALUATION_CRITERIA_PATH", custom_criteria)
+
+    assert (
+        check_geographic_block("Portugal", "Vila Verde Custom", WorkModality.ONSITE).passed is True
+    )
+    assert "PT Junior Benchmark" in compute_salary_benchmark("Portugal", "Vila Verde Custom")
 
 
 @pytest.mark.parametrize(

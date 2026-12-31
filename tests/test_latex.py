@@ -34,12 +34,20 @@ def test_escape_latex_full_and_preserve_commands() -> None:
     assert r"\\%" not in preserved
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=r"Known Phase 2 bug: escape_latex escapes backslash before braces, producing \textbackslash\{\}",
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("\\", r"\textbackslash{}"),
+        (r"\textbf{C# & 100%}", r"\textbackslash{}textbf\{C\# \& 100\%\}"),
+        (
+            r"C:\Users\dev\{a_b}~^",
+            r"C:\textbackslash{}Users\textbackslash{}dev\textbackslash{}\{a\_b\}\textasciitilde{}\textasciicircum{}",
+        ),
+        (r"{}\~^", r"\{\}\textbackslash{}\textasciitilde{}\textasciicircum{}"),
+    ],
 )
-def test_escape_latex_backslash_brace_order_known_bug() -> None:
-    assert generator.escape_latex("\\") == r"\textbackslash{}"
+def test_escape_latex_backslash_and_brace_combinations(raw: str, expected: str) -> None:
+    assert generator.escape_latex(raw, preserve_commands=False) == expected
 
 
 def test_selection_helpers_and_skill_ordering(
