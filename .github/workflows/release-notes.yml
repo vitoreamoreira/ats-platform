@@ -1,0 +1,55 @@
+name: Release Notes
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'CHANGELOG.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-notes-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update-draft-release:
+    name: update-draft-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate release notes and update job summary
+        run: |
+          python scripts/generate_changelog.py --release-notes > release_notes.md
+          cat release_notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create or update draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v2.0.0-next"
+          TITLE="ATS Platform v2.0.0 (Draft)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --draft \
+              --title "$TITLE" \
+              --notes-file release_notes.md \
+              --target "${GITHUB_SHA}"
+          else
+            gh release create "$TAG" \
+              --draft \
+              --title "$TITLE" \
+              --notes-file release_notes.md \
+              --target "${GITHUB_SHA}"
+          fi
