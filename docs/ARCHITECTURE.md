@@ -20,9 +20,9 @@ Every runtime responsibility maps to a cohesive package under `ats_platform/`, p
 | **Domain Knockout Gates** | `ats_platform/domain/rules.py` | Precompiled regex rules implementing `check_domain_block`, `check_seniority_knockout`, `check_language_knockout`, `check_geographic_block`, `infer_work_modality`, `classify_role_archetype`, `compute_salary_benchmark`, and `evaluate_domain_gates`. |
 | **Collectors & Sweeper** | `ats_platform/scrapers/collector.py`, `ats_platform/scrapers/ats_boards.py`, `ats_platform/scrapers/resilient_extractor.py`, `ats_platform/scrapers/expired_sweeper.py` | Multi-source ATS board collectors (Greenhouse, Lever, Ashby, Workable), JobSpy integration, manual URL queue ingestion, SSRF-hardened `safe_http_get`, JSON-LD/DOM extraction, and concurrent 404/410 expiration sweeping. |
 | **AI & Scoring Pipeline** | `ats_platform/ai/semantic_matcher.py`, `ats_platform/ai/ollama_evaluator.py`, `ats_platform/ai/gemini_evaluator.py`, `ats_platform/ai/scoring_engine.py` | Multilingual dense embeddings with lexical cosine fallback, local Ollama structured JSON extraction, cloud Gemini structured extraction with optional Search Grounding, calibrated deductive scoring, and the 3-layer `evaluate_job_hybrid` funnel. |
-| **LaTeX / PDF Engine** | `ats_platform/latex/generator.py` | Zero-hallucination rendering into `templates/cv_template.tex` and `templates/cover_letter_template.tex`, character escaping (`escape_latex`), skill ordering (`_order_skills_by_relevance`), and Tectonic compilation with `pypdf` 1-page guarantee. |
-| **API & Workers** | `ats_platform/api/server.py`, `ats_platform/api/workers.py` | FastAPI app factory (`create_app`), `localhost_origin_lockdown` middleware, REST endpoints, `APPLICATIONS_DIR`-confined PDF downloads, thread-safe `WorkerManager`, and `SSEBroadcaster`. |
-| **Frontend & Tooling** | `web/index.html`, `web/app.js`, `web/styles.css`, `cli.py`, `ats_platform/audit.py` | Zero-build static Control Center consuming REST + SSE, unified CLI (`serve`, `collect`, `evaluate`, `sweep`, `migrate`, `recalibrate`, `dedup`, `audit`), and standalone 4-subsystem certification harness. |
+| **LaTeX / PDF Engine** | `ats_platform/latex/generator.py` | Zero-hallucination rendering into `templates/cv_template.tex` and `templates/cover_letter_template.tex`, control-char stripping, character escaping & dangerous TeX primitive neutralization (`escape_latex`), `\href` URL sanitization (`_sanitize_latex_url`), single-pass substitution (`_replace_tokens_single_pass`), skill ordering (`_order_skills_by_relevance`), `APPLICATIONS_DIR` output confinement, and Tectonic compilation with `pypdf` 1-page guarantee. |
+| **API & Workers** | `ats_platform/api/server.py`, `ats_platform/api/workers.py` | FastAPI app factory (`create_app`) with lazy `lifespan` / on-demand `DatabaseManager` and `WorkerManager` initialization (zero import-time DB creation), strict `localhost_origin_lockdown` (`_is_allowed_origin`, `_is_allowed_host`), structured redacted error handlers (`_error_json`, `sanitize_error_message`), REST endpoints, `_resolve_confined_pdf_path` PDF downloads, thread-safe single-flight `WorkerManager` with monotonic `run_id` guards, and closed-loop-safe `SSEBroadcaster`. |
+| **Frontend & Tooling** | `web/index.html`, `web/app.js`, `web/styles.css`, `cli.py`, `ats_platform/audit.py` | Zero-build static Control Center consuming REST + SSE with zero-`innerHTML` DOM rendering (`createEl`, `safeExternalUrl`) and 3-layer hybrid funnel telemetry (`describeFunnelLayer`), unified CLI (`serve`, `collect`, `evaluate`, `sweep`, `migrate`, `recalibrate`, `dedup`, `audit`), and standalone 4-subsystem certification harness. |
 
 ## 2. End-to-End Data Flow
 
@@ -116,7 +116,7 @@ sequenceDiagram
     end
     LaTeX-->>DB: persist cv_path, cover_letter_path, stage=READY_TO_APPLY
     UI->>API: GET /api/job/{job_id}/download/cv
-    API->>API: Path.resolve().is_relative_to(APPLICATIONS_DIR)
+    API->>API: _resolve_confined_pdf_path (symlink/ADS/root check)
     API-->>UI: 200 application/pdf (or 403 outside root)
 ```
 
