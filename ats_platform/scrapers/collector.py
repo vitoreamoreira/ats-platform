@@ -228,6 +228,8 @@ def run_collection_cycle(
         future_map = {pool.submit(fn, slug): label for label, fn, slug in board_tasks}
         for future in as_completed(future_map):
             if should_cancel and should_cancel():
+                for pending_future in future_map:
+                    pending_future.cancel()
                 break
             label = future_map[future]
             step += 1

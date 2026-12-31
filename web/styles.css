@@ -400,6 +400,32 @@ body.modal-open {
   border-color: var(--border);
 }
 
+.chip-sky {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.chip-amber {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.funnel-chip {
+  margin-top: 4px;
+}
+
+.reasoning-line {
+  font-size: 0.8rem;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid rgba(51, 65, 85, 0.7);
+  border-radius: 8px;
+  padding: 8px 10px;
+  word-break: break-word;
+}
+
 .score-pill {
   display: inline-block;
   padding: 3px 9px;
@@ -545,7 +571,11 @@ body.modal-open {
 }
 
 .score-box-val.small {
-  font-size: 0.85rem;
+  display: block;
+  margin-top: 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  word-break: break-word;
 }
 
 .pdf-links {

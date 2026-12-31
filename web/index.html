@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Autonomous ATS Platform v2.0 — Control Center</title>
+  <title>Autonomous ATS Platform v2.0 - Control Center</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -23,6 +23,7 @@
           <span id="sse-label">Connecting SSE...</span>
         </div>
         <div class="engine-pills">
+          <span id="funnel-pill" class="engine-pill">Funnel: Checking</span>
           <span id="ollama-pill" class="engine-pill">Ollama: Checking</span>
           <span id="gemini-pill" class="engine-pill">Gemini: Checking</span>
         </div>
@@ -112,10 +113,10 @@
         <option value="GENERAL_SOFTWARE_ENG">General Software Eng</option>
       </select>
 
-      <select id="filter-ai-status" title="AI Evaluation Status">
-        <option value="ALL">AI Status: All</option>
-        <option value="EVALUATED">AI Evaluated</option>
-        <option value="PENDING">Pending AI</option>
+      <select id="filter-ai-status" title="AI Evaluation Funnel Layer">
+        <option value="ALL">AI Funnel: All Layers</option>
+        <option value="EVALUATED">LLM Verified (L2 / L3)</option>
+        <option value="PENDING">Heuristic Fallback (L1)</option>
       </select>
 
       <select id="filter-min-score" title="Minimum Compatibility Score">
@@ -199,7 +200,8 @@
             <strong id="modal-semantic-score" class="score-box-val">0%</strong>
           </div>
           <div class="score-box">
-            <span class="score-box-label">AI Evaluator</span>
+            <span class="score-box-label">Evaluation Layer</span>
+            <span id="modal-funnel-badge" class="chip chip-muted">L1 Rules</span>
             <strong id="modal-ai-model" class="score-box-val small">Engine</strong>
           </div>
         </div>
@@ -245,6 +247,7 @@
         <section class="modal-section">
           <h3>Structured Intelligence</h3>
           <p id="modal-benchmark" class="meta-line"></p>
+          <p id="modal-ai-reasoning" class="reasoning-line"></p>
           <p id="modal-rejection-reason" class="alert-line hidden"></p>
           <div class="analysis-grid">
             <div>

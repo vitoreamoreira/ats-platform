@@ -455,6 +455,16 @@ def test_run_expired_sweeper_updates_db_and_supports_cancel(
     )
     assert cancelled_stats["checked"] == 0
 
+    # Sweeper survives unexpected probe exceptions without crashing the worker loop.
+    monkeypatch.setattr(
+        expired_sweeper,
+        "_probe_job_url",
+        lambda job: (_ for _ in ()).throw(RuntimeError("unexpected parser crash")),
+    )
+    resilient_stats = expired_sweeper.run_expired_sweeper(tmp_db, limit=10, max_workers=1)
+    assert resilient_stats["checked"] >= 1
+    assert resilient_stats["expired_archived"] == 0
+
 
 # ---------------------------------------------------------------------------
 # collector.py tests

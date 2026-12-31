@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
@@ -31,6 +32,24 @@ VALID_WORKER_ACTIONS: tuple[str, ...] = (
     "evaluate_cloud",
     "sweep_expired",
 )
+
+
+_WIN_ABS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s'\"]+")
+_POSIX_ABS_PATH_RE = re.compile(
+    r"/(?:Users|home|var|tmp|private|etc|opt|root|srv|mnt|proc|sys)/[^\s'\"]+"
+)
+
+
+def sanitize_error_message(message: str) -> str:
+    """Strip tracebacks and redact absolute local filesystem paths from error text."""
+    text = str(message or "").strip()
+    if not text:
+        return ""
+    if "Traceback (most recent call last)" in text:
+        return "An internal error occurred."
+    text = _WIN_ABS_PATH_RE.sub("<redacted-path>", text)
+    text = _POSIX_ABS_PATH_RE.sub("<redacted-path>", text)
+    return text.splitlines()[0][:300]
 
 
 def _utc_iso() -> str:
@@ -64,7 +83,11 @@ class SSEBroadcaster:
 
         if loop is not None and loop.is_running():
             for q in subs:
-                loop.call_soon_threadsafe(self._safe_put, q, formatted)
+                try:
+                    loop.call_soon_threadsafe(self._safe_put, q, formatted)
+                except RuntimeError:
+                    # Event loop closed concurrently during shutdown or test teardown.
+                    continue
 
     @staticmethod
     def _safe_put(queue: asyncio.Queue[str], item: str) -> None:
@@ -121,10 +144,17 @@ class WorkerManager:
         self._threads: dict[str, threading.Thread | None] = {
             action: None for action in VALID_WORKER_ACTIONS
         }
+        self._run_ids: dict[str, int] = dict.fromkeys(VALID_WORKER_ACTIONS, 0)
+
+    def _snapshot_locked(self, action: str) -> dict[str, Any]:
+        state = self._states[action]
+        snap = dict(state)
+        snap["progress"] = dict(state.get("progress") or {})
+        return snap
 
     def get_all_states(self) -> dict[str, dict[str, Any]]:
         with self._lock:
-            return {k: dict(v) for k, v in self._states.items()}
+            return {k: self._snapshot_locked(k) for k in self._states}
 
     def transition_worker_state(
         self,
@@ -132,21 +162,36 @@ class WorkerManager:
         new_status: WorkerStatus,
         message: str = "",
         progress: dict[str, Any] | None = None,
+        run_id: int | None = None,
     ) -> dict[str, Any]:
         """Thread-safe WorkerStatus state machine transition + SSE broadcast."""
         with self._lock:
+            if run_id is not None and run_id != self._run_ids[action]:
+                return self._snapshot_locked(action)
+
             state = self._states[action]
-            state["status"] = new_status.value
-            if message:
-                state["message"] = message
-            if progress is not None:
-                state["progress"] = progress
-            if new_status == WorkerStatus.RUNNING:
-                state["started_at"] = _utc_iso()
-                state["finished_at"] = None
-            elif new_status in (WorkerStatus.COMPLETED, WorkerStatus.CANCELLED, WorkerStatus.ERROR):
-                state["finished_at"] = _utc_iso()
-            snapshot = dict(state)
+            current = WorkerStatus(state["status"])
+            # Prevent in-flight progress callbacks from regressing CANCELLING back to RUNNING.
+            if current == WorkerStatus.CANCELLING and new_status == WorkerStatus.RUNNING:
+                if progress is not None:
+                    state["progress"] = dict(progress)
+                snapshot = self._snapshot_locked(action)
+            else:
+                state["status"] = new_status.value
+                if message:
+                    state["message"] = sanitize_error_message(message)
+                if progress is not None:
+                    state["progress"] = dict(progress)
+                if new_status == WorkerStatus.RUNNING:
+                    state["started_at"] = _utc_iso()
+                    state["finished_at"] = None
+                elif new_status in (
+                    WorkerStatus.COMPLETED,
+                    WorkerStatus.CANCELLED,
+                    WorkerStatus.ERROR,
+                ):
+                    state["finished_at"] = _utc_iso()
+                snapshot = self._snapshot_locked(action)
 
         self.broadcaster.publish("worker_state", snapshot)
         return snapshot
@@ -157,21 +202,27 @@ class WorkerManager:
 
         with self._lock:
             current = WorkerStatus(self._states[action]["status"])
-            if current in (WorkerStatus.RUNNING, WorkerStatus.CANCELLING):
-                return False, dict(self._states[action])
+            existing_thread = self._threads[action]
+            if current in (WorkerStatus.RUNNING, WorkerStatus.CANCELLING) or (
+                existing_thread is not None and existing_thread.is_alive()
+            ):
+                return False, self._snapshot_locked(action)
 
-            cancel_evt = self._cancel_flags[action]
-            cancel_evt.clear()
+            run_id = self._run_ids[action] + 1
+            self._run_ids[action] = run_id
+            cancel_evt = threading.Event()
+            self._cancel_flags[action] = cancel_evt
             snapshot = self.transition_worker_state(
                 action,
                 WorkerStatus.RUNNING,
                 message=f"Starting {action}...",
                 progress={},
+                run_id=run_id,
             )
 
             thread = threading.Thread(
                 target=self._run_worker_thread,
-                args=(action, limit, cancel_evt),
+                args=(action, limit, cancel_evt, run_id),
                 daemon=True,
                 name=f"worker-{action}",
             )
@@ -186,12 +237,14 @@ class WorkerManager:
         with self._lock:
             current = WorkerStatus(self._states[action]["status"])
             if current != WorkerStatus.RUNNING:
-                return dict(self._states[action])
+                return self._snapshot_locked(action)
             self._cancel_flags[action].set()
+            run_id = self._run_ids[action]
             return self.transition_worker_state(
                 action,
                 WorkerStatus.CANCELLING,
                 message="Cancellation requested...",
+                run_id=run_id,
             )
 
     def _run_worker_thread(
@@ -199,6 +252,7 @@ class WorkerManager:
         action: str,
         limit: int,
         cancel_evt: threading.Event,
+        run_id: int,
     ) -> None:
         should_cancel: Callable[[], bool] = cancel_evt.is_set
 
@@ -208,6 +262,7 @@ class WorkerManager:
                 WorkerStatus.RUNNING,
                 message=f"Collecting from {prog.get('source', 'sources')}...",
                 progress=prog,
+                run_id=run_id,
             )
 
         def _report_sweep(prog: dict[str, Any]) -> None:
@@ -216,6 +271,7 @@ class WorkerManager:
                 WorkerStatus.RUNNING,
                 message=f"Swept {prog.get('checked', 0)}/{prog.get('total', 0)} URLs...",
                 progress=prog,
+                run_id=run_id,
             )
 
         try:
@@ -239,6 +295,7 @@ class WorkerManager:
                     use_cloud=(action == "evaluate_cloud"),
                     limit=limit,
                     should_cancel=should_cancel,
+                    run_id=run_id,
                 )
             else:
                 result = {}
@@ -249,6 +306,7 @@ class WorkerManager:
                     WorkerStatus.CANCELLED,
                     message="Cancelled by operator.",
                     progress=result,
+                    run_id=run_id,
                 )
             else:
                 self.transition_worker_state(
@@ -256,15 +314,42 @@ class WorkerManager:
                     WorkerStatus.COMPLETED,
                     message="Completed successfully.",
                     progress=result,
+                    run_id=run_id,
                 )
-            self.broadcaster.publish("kpis_updated", self.db.get_dashboard_kpis().model_dump())
+            try:
+                self.broadcaster.publish("kpis_updated", self.db.get_dashboard_kpis().model_dump())
+            except Exception as kpi_exc:
+                logger.warning("Failed to broadcast KPIs after worker '%s': %s", action, kpi_exc)
         except Exception as exc:
             logger.exception("Worker '%s' failed: %s", action, exc)
+            safe_msg = sanitize_error_message(str(exc)) or f"Worker '{action}' failed."
             self.transition_worker_state(
                 action,
                 WorkerStatus.ERROR,
-                message=str(exc),
+                message=safe_msg,
+                run_id=run_id,
             )
+        finally:
+            current_thread = threading.current_thread()
+            with self._lock:
+                if self._threads[action] is current_thread:
+                    self._threads[action] = None
+                stale_status = WorkerStatus(self._states[action]["status"])
+                still_active = self._run_ids[action] == run_id and stale_status in (
+                    WorkerStatus.RUNNING,
+                    WorkerStatus.CANCELLING,
+                )
+            if still_active:
+                self.transition_worker_state(
+                    action,
+                    WorkerStatus.CANCELLED if cancel_evt.is_set() else WorkerStatus.ERROR,
+                    message=(
+                        "Cancelled by operator."
+                        if cancel_evt.is_set()
+                        else f"Worker '{action}' terminated unexpectedly."
+                    ),
+                    run_id=run_id,
+                )
 
     def _run_ai_batch(
         self,
@@ -272,6 +357,7 @@ class WorkerManager:
         use_cloud: bool,
         limit: int,
         should_cancel: Callable[[], bool],
+        run_id: int,
     ) -> dict[str, int]:
         profile = load_candidate_profile(demo_mode=False)
         criteria = load_evaluation_criteria(demo_mode=False)
@@ -328,6 +414,7 @@ class WorkerManager:
                 WorkerStatus.RUNNING,
                 message=f"Evaluated {idx}/{len(pending)}: {job.company} - {job.title}",
                 progress=dict(stats),
+                run_id=run_id,
             )
 
         if stats["processed"] == 0 and stats["errors"] > 0:

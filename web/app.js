@@ -26,14 +26,73 @@ const state = {
 function safeExternalUrl(raw) {
   if (!raw) return "#";
   try {
-    const parsed = new URL(String(raw), window.location.origin);
+    const parsed = new URL(String(raw).trim());
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
       return parsed.href;
     }
   } catch {
-    // invalid URL
+    // Reject invalid or relative URLs so untrusted values cannot hit local API paths.
   }
   return "#";
+}
+
+function safeParseJson(raw) {
+  if (typeof raw !== "string") return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function toSafeInt(value, fallback = 0) {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.round(num) : fallback;
+}
+
+function createEl(tag, className = "", text = null) {
+  const node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (text !== null && text !== undefined) {
+    node.textContent = String(text);
+  }
+  return node;
+}
+
+function describeFunnelLayer(job) {
+  const model = String(job?.ai_model || "").trim();
+  const isCloud = Boolean(job?.evaluated_by_cloud) || /gemini/i.test(model);
+  const isLlm = Boolean(job?.evaluated_by_llm);
+
+  if (isCloud) {
+    return {
+      badge: "L3 Cloud • Gemini",
+      className: "chip chip-sky",
+      summary: "Layer 3: Cloud Gemini structured output (92-pt cap)",
+    };
+  }
+  if (isLlm) {
+    return {
+      badge: "L2 Local • Ollama",
+      className: "chip chip-emerald",
+      summary: "Layer 2: Local Ollama structured extraction (92-pt cap)",
+    };
+  }
+  if (job?.status === "REJECTED") {
+    return {
+      badge: "L1 Rules • Gate",
+      className: "chip chip-rose",
+      summary: "Layer 1: Deterministic domain / knockout gate",
+    };
+  }
+  return {
+    badge: "L1 Rules • Fallback",
+    className: "chip chip-amber",
+    summary: "Layer 1: Deterministic heuristic fallback (78-pt cap, pending LLM)",
+  };
 }
 
 function scheduleFetchJobs(delayMs = 150) {
@@ -44,15 +103,6 @@ function scheduleFetchJobs(delayMs = 150) {
 }
 
 const el = (id) => document.getElementById(id);
-
-function escapeHtml(raw) {
-  return String(raw ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function showToast(message) {
   const container = el("toast-container");
@@ -126,62 +176,110 @@ function formatPubDate(raw) {
 
 function renderJobsTable(data) {
   const tbody = el("jobs-tbody");
-  state.totalPages = data.total_pages || 1;
-  el("pagination-summary").textContent = `${data.total ?? 0} total results`;
-  el("pagination-page-label").textContent = `Page ${data.page} of ${state.totalPages}`;
-  el("btn-prev-page").disabled = data.page <= 1;
-  el("btn-next-page").disabled = data.page >= state.totalPages;
+  state.totalPages = toSafeInt(data.total_pages, 1) || 1;
+  el("pagination-summary").textContent = `${toSafeInt(data.total, 0)} total results`;
+  el("pagination-page-label").textContent = `Page ${toSafeInt(data.page, 1)} of ${state.totalPages}`;
+  el("btn-prev-page").disabled = toSafeInt(data.page, 1) <= 1;
+  el("btn-next-page").disabled = toSafeInt(data.page, 1) >= state.totalPages;
 
   if (!data.items || data.items.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">No jobs match the current filters.</td></tr>';
+    const emptyRow = document.createElement("tr");
+    const emptyCell = createEl("td", "empty-cell", "No jobs match the current filters.");
+    emptyCell.colSpan = 7;
+    emptyRow.appendChild(emptyCell);
+    tbody.replaceChildren(emptyRow);
     return;
   }
 
-  tbody.innerHTML = data.items
-    .map((job) => {
-      const skillsHtml = (job.matched_skills || [])
-        .slice(0, 4)
-        .map((s) => `<span class="chip">${escapeHtml(s)}</span>`)
-        .join("");
-      const semPct = Math.round((job.semantic_similarity || 0) * 100);
-      const srcStr = (job.sources && job.sources.length ? job.sources.join(", ") : job.source) || "Manual";
-      return `
-        <tr data-job-id="${escapeHtml(job.id)}">
-          <td>
-            <div class="role-title js-inspect" data-id="${escapeHtml(job.id)}">${escapeHtml(job.title)}</div>
-            <div class="company-sub">${escapeHtml(job.company)} &bull; ${escapeHtml(job.primary_stack || "")}</div>
-            <div class="chip-wrap">${skillsHtml}</div>
-          </td>
-          <td>
-            <div>${escapeHtml(job.location)}</div>
-            <div class="company-sub">${escapeHtml(job.country)} &bull; ${escapeHtml(job.work_modality)}</div>
-          </td>
-          <td>
-            <span class="score-pill ${scoreClass(job.compatibility_score)}">${job.compatibility_score} / 100</span>
-            <div class="company-sub">Strategic: ${job.strategic_score}</div>
-          </td>
-          <td>
-            <div>${semPct}% semantic</div>
-            <div class="company-sub">${escapeHtml(job.ai_model || "Engine")}</div>
-          </td>
-          <td>
-            <span class="chip chip-muted">${escapeHtml(job.pipeline_stage)}</span>
-          </td>
-          <td>
-            <div>${escapeHtml(formatPubDate(job.publication_date))}</div>
-            <div class="company-sub">${escapeHtml(srcStr)}</div>
-          </td>
-          <td>
-            <div class="row-actions">
-              <button class="btn btn-secondary btn-sm js-inspect" data-id="${escapeHtml(job.id)}">Inspect</button>
-              <button class="btn btn-ghost btn-sm js-quick-gen" data-id="${escapeHtml(job.id)}">CV+CL</button>
-              <button class="btn btn-ghost btn-sm js-quick-archive" data-id="${escapeHtml(job.id)}">Archive</button>
-            </div>
-          </td>
-        </tr>
-      `;
-    })
-    .join("");
+  const fragment = document.createDocumentFragment();
+  for (const job of data.items) {
+    const jobId = String(job.id ?? "");
+    const compatScore = toSafeInt(job.compatibility_score, 0);
+    const strategicScore = toSafeInt(job.strategic_score, 0);
+    const semPct = Math.round((Number(job.semantic_similarity) || 0) * 100);
+    const srcStr =
+      Array.isArray(job.sources) && job.sources.length
+        ? job.sources.join(", ")
+        : job.source || "Manual";
+    const funnel = describeFunnelLayer(job);
+
+    const tr = document.createElement("tr");
+    tr.dataset.jobId = jobId;
+
+    // Role & Company
+    const roleTd = document.createElement("td");
+    const roleTitle = createEl("div", "role-title js-inspect", job.title || "Untitled Role");
+    roleTitle.dataset.id = jobId;
+    const companySub = createEl(
+      "div",
+      "company-sub",
+      job.primary_stack ? `${job.company || "Unknown Company"} • ${job.primary_stack}` : job.company || "Unknown Company"
+    );
+    const skillsWrap = createEl("div", "chip-wrap");
+    for (const skill of (job.matched_skills || []).slice(0, 4)) {
+      skillsWrap.appendChild(createEl("span", "chip", skill));
+    }
+    roleTd.append(roleTitle, companySub, skillsWrap);
+
+    // Location & Modality
+    const locTd = document.createElement("td");
+    locTd.append(
+      createEl("div", "", job.location || "Remote"),
+      createEl("div", "company-sub", `${job.country || "Unknown"} • ${job.work_modality || "UNKNOWN"}`)
+    );
+
+    // Compatibility Score
+    const scoreTd = document.createElement("td");
+    scoreTd.append(
+      createEl("span", `score-pill ${scoreClass(compatScore)}`, `${compatScore} / 100`),
+      createEl("div", "company-sub", `Strategic: ${strategicScore}`)
+    );
+
+    // Technical Match & Hybrid Funnel Layer
+    const matchTd = document.createElement("td");
+    const layerBadge = createEl("span", `${funnel.className} funnel-chip`, funnel.badge);
+    layerBadge.title = funnel.summary;
+    matchTd.append(
+      createEl("div", "", `${semPct}% semantic`),
+      layerBadge,
+      createEl("div", "company-sub", job.ai_model || "Deterministic Engine")
+    );
+
+    // Pipeline Stage
+    const stageTd = document.createElement("td");
+    stageTd.appendChild(createEl("span", "chip chip-muted", job.pipeline_stage || "TODO"));
+
+    // Published & Source
+    const pubTd = document.createElement("td");
+    pubTd.append(
+      createEl("div", "", formatPubDate(job.publication_date)),
+      createEl("div", "company-sub", srcStr)
+    );
+
+    // Actions
+    const actionsTd = document.createElement("td");
+    const actionsWrap = createEl("div", "row-actions");
+
+    const inspectBtn = createEl("button", "btn btn-secondary btn-sm js-inspect", "Inspect");
+    inspectBtn.type = "button";
+    inspectBtn.dataset.id = jobId;
+
+    const genBtn = createEl("button", "btn btn-ghost btn-sm js-quick-gen", "CV+CL");
+    genBtn.type = "button";
+    genBtn.dataset.id = jobId;
+
+    const archBtn = createEl("button", "btn btn-ghost btn-sm js-quick-archive", "Archive");
+    archBtn.type = "button";
+    archBtn.dataset.id = jobId;
+
+    actionsWrap.append(inspectBtn, genBtn, archBtn);
+    actionsTd.appendChild(actionsWrap);
+
+    tr.append(roleTd, locTd, scoreTd, matchTd, stageTd, pubTd, actionsTd);
+    fragment.appendChild(tr);
+  }
+
+  tbody.replaceChildren(fragment);
 }
 
 async function fetchJobs() {
@@ -223,6 +321,7 @@ async function fetchStatus() {
     if (!resp.ok) return;
     const status = await resp.json();
 
+    const ollamaReady = Boolean(status.ollama_online && status.ollama_model_installed !== false);
     const ollamaPill = el("ollama-pill");
     if (status.ollama_online && status.ollama_model_installed === false) {
       ollamaPill.textContent = `Ollama: Model Missing (${status.ollama_model})`;
@@ -235,9 +334,31 @@ async function fetchStatus() {
       ollamaPill.classList.remove("online");
     }
 
+    const geminiReady = Boolean(status.gemini_configured);
     const geminiPill = el("gemini-pill");
-    geminiPill.textContent = status.gemini_configured ? "Gemini: Ready" : "Gemini: Key Missing";
-    geminiPill.classList.toggle("online", Boolean(status.gemini_configured));
+    geminiPill.textContent = geminiReady ? "Gemini: Ready" : "Gemini: Key Missing";
+    geminiPill.classList.toggle("online", geminiReady);
+
+    const funnelPill = el("funnel-pill");
+    if (funnelPill) {
+      if (ollamaReady && geminiReady) {
+        funnelPill.textContent = "Funnel: L1 -> L2 -> L3 Active";
+        funnelPill.classList.add("online");
+      } else if (ollamaReady) {
+        funnelPill.textContent = "Funnel: L1 -> L2 Local (Cloud Fallback)";
+        funnelPill.classList.add("online");
+      } else if (geminiReady) {
+        funnelPill.textContent = "Funnel: L1 -> L3 Cloud (Local Offline)";
+        funnelPill.classList.add("online");
+      } else {
+        funnelPill.textContent = "Funnel: L1 Heuristic Fallback";
+        funnelPill.classList.remove("online");
+      }
+      if (status.hybrid_funnel && Number.isFinite(Number(status.hybrid_funnel.gemini_min_local_score))) {
+        const groundingText = status.hybrid_funnel.search_grounding_enabled ? "ON" : "OFF";
+        funnelPill.title = `Gemini escalation threshold: ${toSafeInt(status.hybrid_funnel.gemini_min_local_score, 70)} | Search grounding: ${groundingText}`;
+      }
+    }
 
     if (status.kpis) renderKPIs(status.kpis);
     state.workers = { ...(status.workers || {}) };
@@ -269,15 +390,26 @@ function syncWorkerBanner(workersMap) {
 
 function renderJobModal(job) {
   state.selectedJobId = job.id;
+  const funnel = describeFunnelLayer(job);
   el("modal-archetype").textContent = job.role_archetype || "GENERAL_SOFTWARE_ENG";
-  el("modal-title").textContent = job.title;
-  el("modal-company-meta").textContent = `${job.company} • ${job.location} (${job.country}) • ${job.work_modality} • Published ${formatPubDate(job.publication_date)}`;
-  el("modal-compat-score").textContent = `${job.compatibility_score} / 100`;
-  el("modal-strategic-score").textContent = `${job.strategic_score} / 100`;
-  el("modal-semantic-score").textContent = `${Math.round((job.semantic_similarity || 0) * 100)}%`;
+  el("modal-title").textContent = job.title || "Untitled Role";
+  el("modal-company-meta").textContent = `${job.company || "Unknown Company"} • ${job.location || "Remote"} (${job.country || "Unknown"}) • ${job.work_modality || "UNKNOWN"} • Published ${formatPubDate(job.publication_date)}`;
+  el("modal-compat-score").textContent = `${toSafeInt(job.compatibility_score, 0)} / 100`;
+  el("modal-strategic-score").textContent = `${toSafeInt(job.strategic_score, 0)} / 100`;
+  el("modal-semantic-score").textContent = `${Math.round((Number(job.semantic_similarity) || 0) * 100)}%`;
+
+  const funnelBadge = el("modal-funnel-badge");
+  funnelBadge.className = funnel.className;
+  funnelBadge.textContent = funnel.badge;
+  funnelBadge.title = funnel.summary;
   el("modal-ai-model").textContent = job.ai_model || "Deterministic Engine";
 
-  el("modal-apply-link").href = safeExternalUrl(job.url);
+  const applyLink = el("modal-apply-link");
+  const safeHref = safeExternalUrl(job.url);
+  applyLink.href = safeHref;
+  applyLink.setAttribute("aria-disabled", safeHref === "#" ? "true" : "false");
+  applyLink.classList.toggle("disabled", safeHref === "#");
+
   el("modal-stage-select").value = job.pipeline_stage || "TODO";
   el("modal-notes").value = job.notes || "";
   el("modal-description").textContent = job.description || "No job description stored.";
@@ -293,15 +425,30 @@ function renderJobModal(job) {
     pdfWrap.classList.add("hidden");
   }
 
-  el("modal-matched-skills").innerHTML = (job.matched_skills || []).length
-    ? job.matched_skills.map((s) => `<span class="chip chip-emerald">${escapeHtml(s)}</span>`).join("")
-    : '<span class="company-sub">None detected yet</span>';
+  const matchedWrap = el("modal-matched-skills");
+  if (Array.isArray(job.matched_skills) && job.matched_skills.length > 0) {
+    matchedWrap.replaceChildren(
+      ...job.matched_skills.map((s) => createEl("span", "chip chip-emerald", s))
+    );
+  } else {
+    matchedWrap.replaceChildren(createEl("span", "company-sub", "None detected yet"));
+  }
 
-  el("modal-missing-skills").innerHTML = (job.missing_skills || []).length
-    ? job.missing_skills.map((s) => `<span class="chip chip-rose">${escapeHtml(s)}</span>`).join("")
-    : '<span class="company-sub">No gaps flagged</span>';
+  const missingWrap = el("modal-missing-skills");
+  if (Array.isArray(job.missing_skills) && job.missing_skills.length > 0) {
+    missingWrap.replaceChildren(
+      ...job.missing_skills.map((s) => createEl("span", "chip chip-rose", s))
+    );
+  } else {
+    missingWrap.replaceChildren(createEl("span", "company-sub", "No gaps flagged"));
+  }
 
-  el("modal-benchmark").textContent = `Salary Benchmark: ${job.salary_benchmark || "N/A"} | Disclosed: ${job.salary_range || "Undisclosed"} | Min Experience: ${job.detected_min_years ?? 0} yrs`;
+  el("modal-benchmark").textContent = `Salary Benchmark: ${job.salary_benchmark || "N/A"} | Disclosed: ${job.salary_range || "Undisclosed"} | Min Experience: ${Number(job.detected_min_years) || 0} yrs`;
+
+  const reasoningEl = el("modal-ai-reasoning");
+  reasoningEl.textContent = job.ai_reasoning
+    ? `${funnel.summary} | ${job.ai_reasoning}`
+    : funnel.summary;
 
   const rej = el("modal-rejection-reason");
   if (job.rejection_reason) {
@@ -311,14 +458,25 @@ function renderJobModal(job) {
     rej.classList.add("hidden");
   }
 
-  el("modal-strengths").innerHTML = (job.strengths || []).length
-    ? job.strengths.map((s) => `<li>${escapeHtml(s)}</li>`).join("")
-    : "<li>Run AI evaluation to populate tailored strengths.</li>";
+  const strengthsList = el("modal-strengths");
+  if (Array.isArray(job.strengths) && job.strengths.length > 0) {
+    strengthsList.replaceChildren(...job.strengths.map((s) => createEl("li", "", s)));
+  } else {
+    strengthsList.replaceChildren(
+      createEl("li", "", "Run AI evaluation to populate tailored strengths.")
+    );
+  }
 
-  const combinedGaps = [...(job.weaknesses || []), ...(job.red_flags || [])];
-  el("modal-weaknesses").innerHTML = combinedGaps.length
-    ? combinedGaps.map((w) => `<li>${escapeHtml(w)}</li>`).join("")
-    : "<li>No critical blockers identified.</li>";
+  const weaknessesList = el("modal-weaknesses");
+  const combinedGaps = [
+    ...(Array.isArray(job.weaknesses) ? job.weaknesses : []),
+    ...(Array.isArray(job.red_flags) ? job.red_flags : []),
+  ];
+  if (combinedGaps.length > 0) {
+    weaknessesList.replaceChildren(...combinedGaps.map((w) => createEl("li", "", w)));
+  } else {
+    weaknessesList.replaceChildren(createEl("li", "", "No critical blockers identified."));
+  }
 
   const prepSection = el("modal-prep-section");
   if (job.interview_prep_guide) {
@@ -366,7 +524,7 @@ function initSSE() {
   });
 
   source.addEventListener("worker_state", (evt) => {
-    const payload = JSON.parse(evt.data);
+    const payload = safeParseJson(evt.data);
     const w = payload.data || {};
     if (w.action) {
       state.workers[w.action] = w;
@@ -380,12 +538,12 @@ function initSSE() {
   });
 
   source.addEventListener("kpis_updated", (evt) => {
-    const payload = JSON.parse(evt.data);
+    const payload = safeParseJson(evt.data);
     if (payload.data) renderKPIs(payload.data);
   });
 
   source.addEventListener("job_updated", (evt) => {
-    const payload = JSON.parse(evt.data);
+    const payload = safeParseJson(evt.data);
     if (Date.now() - state.lastLocalMutationAt < 1000) {
       return;
     }
@@ -547,6 +705,13 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !el("job-modal-overlay").classList.contains("hidden")) {
       transitionModalState(false);
+    }
+  });
+
+  el("modal-apply-link").addEventListener("click", (e) => {
+    if (e.currentTarget.getAttribute("aria-disabled") === "true") {
+      e.preventDefault();
+      showToast("No valid external posting URL is available.");
     }
   });
 

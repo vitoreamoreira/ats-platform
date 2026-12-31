@@ -3,9 +3,11 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from pypdf import PdfReader
 
@@ -36,6 +38,14 @@ _LATEX_ESCAPE_MAP: dict[str, str] = {
     "^": r"\textasciicircum{}",
 }
 _LATEX_ESCAPE_RE = re.compile("|".join(re.escape(ch) for ch in _LATEX_ESCAPE_MAP))
+_LINE_BREAK_RE = re.compile(r"\s*[\r\n\t]+\s*")
+_DANGEROUS_TEX_CMD_RE = re.compile(
+    r"\\(write18|input|includeonly|include|immediate|openout|closeout|openin|closein|"
+    r"read|write|catcode|lccode|uccode|scantokens|csname|endcsname|def|edef|gdef|xdef|"
+    r"let|futurelet|makeatletter|everypar|everydisplay|everycr|special|directlua|"
+    r"pdffiledump)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -49,12 +59,60 @@ class ApplicationArtifacts:
     output_dir: Path
 
 
+def _strip_unsafe_control_chars(text: str) -> str:
+    """Remove null, ASCII control, bidi formatting, surrogate, and unassigned Unicode chars."""
+    out: list[str] = []
+    for ch in text:
+        if ch == "\u00a0":
+            out.append(" ")
+            continue
+        if ch in ("\n", "\r", "\t"):
+            out.append(ch)
+            continue
+        code = ord(ch)
+        if code < 32 or code == 127:
+            continue
+        if unicodedata.category(ch) in {"Cc", "Cf", "Cs", "Co", "Cn"}:
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _sanitize_latex_url(raw_url: str) -> str:
+    """Validate and sanitize a URL placed inside a LaTeX \\href{...} argument."""
+    cleaned = _strip_unsafe_control_chars(str(raw_url or "")).strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    return (
+        cleaned.replace("%", "%25")
+        .replace("\\", "%5C")
+        .replace("{", "%7B")
+        .replace("}", "%7D")
+        .replace("#", "%23")
+    )
+
+
+def _replace_tokens_single_pass(template: str, replacements: dict[str, str]) -> str:
+    """Substitute template tokens in a single regex pass to avoid cross-token re-expansion."""
+    if not replacements:
+        return template
+    pattern = re.compile(
+        "|".join(sorted((re.escape(k) for k in replacements), key=len, reverse=True))
+    )
+    return pattern.sub(lambda match: replacements[match.group(0)], template)
+
+
 def escape_latex(text: str, preserve_commands: bool = False) -> str:
-    """Escape LaTeX special characters safely."""
+    """Escape LaTeX special characters and neutralize dangerous primitives safely."""
     if not text:
         return ""
-    s = str(text)
+    s = _strip_unsafe_control_chars(str(text))
     if preserve_commands:
+        # Neutralize dangerous TeX primitives even inside trusted profile markup.
+        s = _DANGEROUS_TEX_CMD_RE.sub(lambda match: f"\\textbackslash{{}}{match.group(1)}", s)
         # Escape only unescaped &, %, #, $
         s = re.sub(r"(?<!\\)&", r"\\&", s)
         s = re.sub(r"(?<!\\)%", r"\\%", s)
@@ -62,6 +120,7 @@ def escape_latex(text: str, preserve_commands: bool = False) -> str:
         s = re.sub(r"(?<!\\)\$", r"\\$", s)
         return s
 
+    s = _LINE_BREAK_RE.sub(" ", s)
     return _LATEX_ESCAPE_RE.sub(lambda match: _LATEX_ESCAPE_MAP[match.group(0)], s)
 
 
@@ -131,7 +190,7 @@ def _build_research_block(profile: dict[str, Any]) -> str:
             continue
         title = escape_latex(str(proj.get("title", "")), preserve_commands=True)
         role = escape_latex(str(proj.get("role", "")), preserve_commands=True)
-        subtitle = str(proj.get("subtitle_latex", "")).strip()
+        subtitle = escape_latex(str(proj.get("subtitle_latex", "")).strip(), preserve_commands=True)
         dates = escape_latex(str(proj.get("dates", "")), preserve_commands=True)
         bullets = proj.get("bullets", [])
 
@@ -260,9 +319,9 @@ def _render_cv_tex(
         "VAR_CANDIDATE_PHONE": escape_latex(str(ident.get("phone", ""))),
         "VAR_CANDIDATE_EMAIL": escape_latex(str(ident.get("email", ""))),
         "VAR_CANDIDATE_LOCATION": escape_latex(str(ident.get("location", ""))),
-        "VAR_CANDIDATE_LINKEDIN_URL": str(ident.get("linkedin_url", "")),
+        "VAR_CANDIDATE_LINKEDIN_URL": _sanitize_latex_url(str(ident.get("linkedin_url", ""))),
         "VAR_CANDIDATE_LINKEDIN_LABEL": escape_latex(str(ident.get("linkedin_label", ""))),
-        "VAR_CANDIDATE_GITHUB_URL": str(ident.get("github_url", "")),
+        "VAR_CANDIDATE_GITHUB_URL": _sanitize_latex_url(str(ident.get("github_url", ""))),
         "VAR_CANDIDATE_GITHUB_LABEL": escape_latex(str(ident.get("github_label", ""))),
         "VAR_CANDIDATE_MOBILITY": escape_latex(
             str(ident.get("mobility", "Immediate availability for European relocation."))
@@ -283,10 +342,7 @@ def _render_cv_tex(
         "VAR_LANGUAGES_LINE": escape_latex(str(profile.get("languages_line", ""))),
     }
 
-    rendered = template
-    for token, value in replacements.items():
-        rendered = rendered.replace(token, value)
-    return rendered
+    return _replace_tokens_single_pass(template, replacements)
 
 
 def _select_intl_paragraph_key(country: str, location: str) -> str:
@@ -403,9 +459,9 @@ def _render_cover_letter_tex(
         "VAR_CANDIDATE_PHONE": escape_latex(str(ident.get("phone", ""))),
         "VAR_CANDIDATE_EMAIL": escape_latex(str(ident.get("email", ""))),
         "VAR_CANDIDATE_LOCATION": escape_latex(str(ident.get("location", ""))),
-        "VAR_CANDIDATE_LINKEDIN_URL": str(ident.get("linkedin_url", "")),
+        "VAR_CANDIDATE_LINKEDIN_URL": _sanitize_latex_url(str(ident.get("linkedin_url", ""))),
         "VAR_CANDIDATE_LINKEDIN_LABEL": escape_latex(str(ident.get("linkedin_label", ""))),
-        "VAR_CANDIDATE_GITHUB_URL": str(ident.get("github_url", "")),
+        "VAR_CANDIDATE_GITHUB_URL": _sanitize_latex_url(str(ident.get("github_url", ""))),
         "VAR_CANDIDATE_GITHUB_LABEL": escape_latex(str(ident.get("github_label", ""))),
         "VAR_HIRING_TEAM": escape_latex(f"{job.company} Engineering Hiring Team"),
         "VAR_COMPANY_NAME": escape_latex(job.company),
@@ -418,10 +474,7 @@ def _render_cover_letter_tex(
         "VAR_PARAGRAPH_AVAILABILITY_CLOSE": escape_latex(closing),
     }
 
-    rendered = template
-    for token, value in replacements.items():
-        rendered = rendered.replace(token, value)
-    return rendered
+    return _replace_tokens_single_pass(template, replacements)
 
 
 def _compile_tex_to_pdf(tex_path: Path, tectonic_bin: Path) -> tuple[Path, int]:
@@ -489,8 +542,12 @@ def generate_application_documents(
     )
 
     if output_dir is None:
-        folder_name = f"{_slugify(job.company, 24)}_{_slugify(job.title, 28)}_{job.id}"
-        target_dir = APPLICATIONS_DIR / folder_name
+        safe_job_id = _slugify(job.id, 32)
+        folder_name = f"{_slugify(job.company, 24)}_{_slugify(job.title, 28)}_{safe_job_id}"
+        allowed_root = APPLICATIONS_DIR.resolve()
+        target_dir = (allowed_root / folder_name).resolve()
+        if target_dir == allowed_root or not target_dir.is_relative_to(allowed_root):
+            raise ValueError("Resolved application output directory escapes APPLICATIONS_DIR.")
     else:
         target_dir = Path(output_dir)
     target_dir.mkdir(parents=True, exist_ok=True)

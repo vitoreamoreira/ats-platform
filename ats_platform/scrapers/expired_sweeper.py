@@ -25,7 +25,7 @@ _CLOSED_POSTING_RE = re.compile(
 def _probe_job_url(job: JobRecord, timeout: float = 10.0) -> tuple[str, bool, str]:
     """Return `(job_id, is_expired, reason)` for a given JobRecord URL."""
     url = job.url.strip()
-    if not url.startswith("http"):
+    if not url.lower().startswith(("http://", "https://")):
         return job.id, False, ""
 
     try:
@@ -64,9 +64,16 @@ def run_expired_sweeper(
         futures = {pool.submit(_probe_job_url, job): job for job in candidates}
         for future in as_completed(futures):
             if should_cancel and should_cancel():
+                for pending_future in futures:
+                    pending_future.cancel()
                 break
             stats["checked"] += 1
-            job_id, is_expired, reason = future.result()
+            try:
+                job_id, is_expired, reason = future.result()
+            except Exception as exc:
+                logger.warning("Expired sweeper probe failed unexpectedly: %s", exc)
+                stats["still_live"] += 1
+                continue
             if is_expired:
                 db.update_job(
                     job_id,

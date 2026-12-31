@@ -239,6 +239,8 @@ def test_generate_application_and_download_security(
     assert dl.status_code == 200
     assert dl.headers["content-type"] == "application/pdf"
     assert dl.content.startswith(b"%PDF-1.4")
+    # output_dir must expose only the folder basename, never the full local filesystem path.
+    assert gen.json()["output_dir"] == "gen1"
 
 
 def test_worker_endpoints_validation_and_mocked_sweep(
