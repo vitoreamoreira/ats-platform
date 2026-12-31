@@ -1423,3 +1423,57 @@ def test_real_database_remains_untouched(job_factory: Callable[..., JobRecord]) 
     default_db.store_cached_llm_evaluation("guard_h", "ollama", "qwen2.5:7b", {"probe": True})
     after = _sha256_or_none(_REAL_DB_PATH)
     assert before == after
+
+
+def test_cache_repo_stats_and_count_prunable_parity(
+    repo_stack: tuple[
+        SQLiteConnectionFactory,
+        MigrationsRepository,
+        JobsRepository,
+        ApplicationsRepository,
+        EvaluationCacheRepository,
+    ],
+) -> None:
+    factory, _, _, _, cache = repo_stack
+    empty_stats = cache.get_stats()
+    assert empty_stats == {"total_entries": 0, "breakdown": []}
+
+    now = datetime.now(UTC)
+    entries = [
+        ("p_old_1", "ollama", "qwen2.5:7b", now - timedelta(days=40)),
+        ("p_old_2", "gemini", "gemini-2.5-flash", now - timedelta(days=15)),
+        ("p_mid_1", "ollama", "qwen2.5:7b", now - timedelta(days=3)),
+        ("p_new_1", "ollama", "qwen2.5:7b", now - timedelta(days=1)),
+        ("p_new_2", "gemini", "gemini-2.5-flash", now),
+    ]
+    with factory.transaction() as conn:
+        for h, evaluator, model, ts in entries:
+            conn.execute(
+                """
+                INSERT INTO llm_evaluation_cache (
+                    description_hash, evaluator, model_name, payload_json, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (h, evaluator, model, '{"ok": true}', ts.strftime("%Y-%m-%d %H:%M:%S")),
+            )
+
+    stats = cache.get_stats()
+    assert stats["total_entries"] == 5
+    assert stats["breakdown"] == [
+        {"evaluator": "gemini", "model_name": "gemini-2.5-flash", "count": 2},
+        {"evaluator": "ollama", "model_name": "qwen2.5:7b", "count": 3},
+    ]
+
+    with pytest.raises(ValueError, match="max_age_days"):
+        cache.count_prunable(max_age_days=-1)
+    with pytest.raises(ValueError, match="max_entries"):
+        cache.count_prunable(max_entries=-1)
+
+    assert cache.count_prunable(max_age_days=30, max_entries=None) == 1
+    assert cache.count_prunable(max_age_days=None, max_entries=2) == 3
+    assert cache.count_prunable(max_age_days=10, max_entries=2) == 3
+    assert cache.count() == 5
+
+    deleted = cache.prune(max_age_days=10, max_entries=2)
+    assert deleted == 3
+    assert cache.count() == 2

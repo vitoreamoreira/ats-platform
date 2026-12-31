@@ -783,3 +783,218 @@ def test_hybrid_funnel_missing_key_and_ollama_error_fallback(
     assert det_fb.job.evaluated_by_llm is False
     assert det_fb.job.ai_model == "Deterministic Engine"
     assert "ollama_fallback" in det_fb.fallback_reason
+
+
+# ---------------------------------------------------------------------------
+# Gemini usageMetadata telemetry & per-run budget guard tests
+# ---------------------------------------------------------------------------
+
+
+def test_gemini_parse_usage_metadata_and_with_usage_helper(
+    demo_profile: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert gemini_evaluator.parse_usage_metadata(None) is None
+    assert gemini_evaluator.parse_usage_metadata({}) is None
+    assert gemini_evaluator.parse_usage_metadata({"usageMetadata": {}}) is None
+    assert (
+        gemini_evaluator.parse_usage_metadata(
+            {"usageMetadata": {"promptTokenCount": True, "candidatesTokenCount": -5}}
+        )
+        is None
+    )
+
+    computed = gemini_evaluator.parse_usage_metadata(
+        {"usageMetadata": {"promptTokenCount": 120, "candidatesTokenCount": 30}}
+    )
+    assert computed is not None
+    assert computed.to_dict() == {
+        "prompt_token_count": 120,
+        "candidates_token_count": 30,
+        "total_token_count": 150,
+    }
+
+    session = MagicMock()
+    grounding_resp = MagicMock()
+    grounding_resp.raise_for_status.return_value = None
+    grounding_resp.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": "Acme builds cloud APIs."}]}}],
+        "usageMetadata": {
+            "promptTokenCount": 50,
+            "candidatesTokenCount": 20,
+            "totalTokenCount": 70,
+        },
+    }
+    structured_resp = MagicMock()
+    structured_resp.raise_for_status.return_value = None
+    structured_resp.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": '{"mandatory_skills": ["C#", ".NET"]}'}]}}],
+        "usageMetadata": {
+            "promptTokenCount": 200,
+            "candidatesTokenCount": 80,
+            "totalTokenCount": 280,
+        },
+    }
+    session.post.side_effect = [grounding_resp, structured_resp]
+    monkeypatch.setattr(gemini_evaluator, "get_gemini_session", lambda: session)
+
+    ext, usage = gemini_evaluator.extract_job_facts_gemini_with_usage(
+        job_factory(),
+        demo_profile,
+        api_key="test-key",
+        enable_search_grounding=True,
+    )
+    assert ext.mandatory_skills == ["C#", ".NET"]
+    assert usage is not None
+    assert usage.to_dict() == {
+        "prompt_token_count": 250,
+        "candidates_token_count": 100,
+        "total_token_count": 350,
+    }
+
+
+def test_gemini_run_budget_and_hybrid_cap_fallback(
+    tmp_db: DatabaseManager,
+    demo_profile: dict[str, Any],
+    demo_criteria: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    budget = scoring_engine.GeminiRunBudget(max_calls=1)
+    assert budget.remaining == 1
+    assert budget.exhausted is False
+    assert budget.try_acquire() is True
+    assert budget.remaining == 0
+    assert budget.exhausted is True
+    assert budget.try_acquire() is False
+    budget.record_cache_hit()
+    budget.record_usage(
+        {"prompt_token_count": 10, "candidates_token_count": 5, "total_token_count": 15}
+    )
+    assert budget.summary() == {
+        "max_calls": 1,
+        "calls_made": 1,
+        "cache_hits": 1,
+        "fallback_count": 1,
+        "prompt_tokens": 10,
+        "candidates_tokens": 5,
+        "total_tokens": 15,
+    }
+
+    monkeypatch.setenv("GEMINI_MIN_LOCAL_SCORE", "50")
+    monkeypatch.setenv("GEMINI_MAX_CALLS_PER_RUN", "0")
+    ollama_ext = LLMJobExtraction(
+        mandatory_skills=["C#", ".NET", "SQL Server"],
+        is_entry_level_or_trainee=True,
+        mandatory_languages=["English"],
+        work_modality=WorkModality.HYBRID,
+    )
+    monkeypatch.setattr(
+        ollama_evaluator, "extract_job_facts_ollama", MagicMock(return_value=ollama_ext)
+    )
+    gemini_spy = MagicMock()
+    monkeypatch.setattr(gemini_evaluator, "extract_job_facts_gemini", gemini_spy)
+
+    capped = scoring_engine.evaluate_job_hybrid(
+        job_factory(id="cap0"),
+        demo_profile,
+        demo_criteria,
+        db=tmp_db,
+        gemini_api_key="test-key",
+    )
+    assert capped.layer_reached == 2
+    assert capped.job.evaluated_by_cloud is False
+    assert "gemini_budget_cap_reached" in capped.fallback_reason
+    assert gemini_spy.call_count == 0
+
+
+def test_worker_cloud_batch_enforces_gemini_budget_and_falls_back(
+    tmp_db: DatabaseManager,
+    demo_profile: dict[str, Any],
+    demo_criteria: dict[str, Any],
+    job_factory: Callable[..., JobRecord],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ats_platform.api import workers
+
+    monkeypatch.setenv("GEMINI_MAX_CALLS_PER_RUN", "1")
+    monkeypatch.setenv("GEMINI_MIN_LOCAL_SCORE", "50")
+    monkeypatch.setattr(workers, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(workers, "load_candidate_profile", lambda demo_mode=False: demo_profile)
+    monkeypatch.setattr(workers, "load_evaluation_criteria", lambda demo_mode=False: demo_criteria)
+
+    tmp_db.upsert_job(job_factory(id="wk_1", status=JobStatus.APPROVED), deduplicate=False)
+    tmp_db.upsert_job(
+        job_factory(
+            id="wk_2",
+            status=JobStatus.APPROVED,
+            company="BetaWorks",
+            title="Junior Python Developer",
+            description="Build Python APIs and SQL pipelines in Porto, Portugal. English required.",
+        ),
+        deduplicate=False,
+    )
+
+    gemini_session = MagicMock()
+    gemini_resp = MagicMock()
+    gemini_resp.raise_for_status.return_value = None
+    gemini_resp.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": (
+                                '{"mandatory_skills": ["C#", ".NET"], '
+                                '"is_entry_level_or_trainee": true, '
+                                '"mandatory_languages": ["English"], '
+                                '"work_modality": "HYBRID"}'
+                            )
+                        }
+                    ]
+                }
+            }
+        ],
+        "usageMetadata": {
+            "promptTokenCount": 100,
+            "candidatesTokenCount": 40,
+            "totalTokenCount": 140,
+        },
+    }
+    gemini_session.post.return_value = gemini_resp
+    monkeypatch.setattr(gemini_evaluator, "get_gemini_session", lambda: gemini_session)
+    monkeypatch.setattr(gemini_evaluator, "GEMINI_API_KEY", "test-key")
+
+    ollama_ext = LLMJobExtraction(
+        mandatory_skills=["Python", "SQL"],
+        is_entry_level_or_trainee=True,
+        mandatory_languages=["English"],
+        work_modality=WorkModality.HYBRID,
+    )
+    ollama_spy = MagicMock(return_value=ollama_ext)
+    monkeypatch.setattr(ollama_evaluator, "extract_job_facts_ollama", ollama_spy)
+
+    mgr = workers.WorkerManager(db=tmp_db, broadcaster=workers.SSEBroadcaster())
+    stats = mgr._run_ai_batch(
+        action="evaluate_cloud",
+        use_cloud=True,
+        limit=10,
+        should_cancel=lambda: False,
+        run_id=0,
+    )
+
+    assert stats["processed"] == 2
+    assert stats["errors"] == 0
+    assert stats["gemini_calls"] == 1
+    assert stats["gemini_fallbacks"] == 1
+    assert stats["gemini_tokens"] == 140
+    assert gemini_session.post.call_count == 1
+    assert ollama_spy.call_count == 1
+
+    saved = [tmp_db.get_job_by_id("wk_1"), tmp_db.get_job_by_id("wk_2")]
+    assert sum(1 for j in saved if j is not None and j.evaluated_by_cloud) == 1
+    assert (
+        sum(1 for j in saved if j is not None and j.evaluated_by_llm and not j.evaluated_by_cloud)
+        == 1
+    )
