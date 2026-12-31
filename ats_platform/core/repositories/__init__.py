@@ -4,7 +4,11 @@ from ats_platform.core.repositories.applications_repo import (
     ApplicationFunnelStats,
     ApplicationsRepository,
 )
-from ats_platform.core.repositories.cache_repo import EvaluationCacheRepository
+from ats_platform.core.repositories.cache_repo import (
+    CacheBreakdownEntry,
+    CacheStats,
+    EvaluationCacheRepository,
+)
 from ats_platform.core.repositories.connection import (
     SQLiteConnectionFactory,
     escape_like_pattern,
@@ -43,6 +47,8 @@ __all__ = [
     "ApplicationFunnelStats",
     "ApplicationsRepository",
     "BOOL_COLUMNS",
+    "CacheBreakdownEntry",
+    "CacheStats",
     "EvaluationCacheRepository",
     "FTS_SANITIZE_RE",
     "JSON_LIST_COLUMNS",

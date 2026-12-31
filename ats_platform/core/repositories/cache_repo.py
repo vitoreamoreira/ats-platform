@@ -2,9 +2,29 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypedDict
 
-from ats_platform.core.repositories.connection import SQLiteConnectionFactory, utc_now_str
+from ats_platform.core.repositories.connection import (
+    SQLiteConnectionFactory,
+    row_get_int,
+    row_get_str,
+    utc_now_str,
+)
+
+
+class CacheBreakdownEntry(TypedDict):
+    """Per-(evaluator, model_name) entry count inside llm_evaluation_cache."""
+
+    evaluator: str
+    model_name: str
+    count: int
+
+
+class CacheStats(TypedDict):
+    """Aggregated llm_evaluation_cache entry count and model breakdown."""
+
+    total_entries: int
+    breakdown: list[CacheBreakdownEntry]
 
 
 class EvaluationCacheRepository:
@@ -142,3 +162,54 @@ class EvaluationCacheRepository:
         with self._conn_factory.read_connection() as conn:
             row = conn.execute("SELECT COUNT(*) FROM llm_evaluation_cache").fetchone()
             return int(row[0]) if row else 0
+
+    def get_stats(self) -> CacheStats:
+        """Return total entry count and breakdown grouped by (evaluator, model_name)."""
+        with self._conn_factory.read_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT evaluator, model_name, COUNT(*) AS entry_count
+                FROM llm_evaluation_cache
+                GROUP BY evaluator, model_name
+                ORDER BY evaluator ASC, model_name ASC
+                """
+            ).fetchall()
+        breakdown: list[CacheBreakdownEntry] = [
+            CacheBreakdownEntry(
+                evaluator=row_get_str(row, "evaluator"),
+                model_name=row_get_str(row, "model_name"),
+                count=row_get_int(row, "entry_count"),
+            )
+            for row in rows
+        ]
+        total_entries = sum(entry["count"] for entry in breakdown)
+        return CacheStats(total_entries=total_entries, breakdown=breakdown)
+
+    def count_prunable(
+        self,
+        *,
+        max_age_days: int | None = 30,
+        max_entries: int | None = None,
+    ) -> int:
+        """Count rows that `prune()` would delete without mutating the database."""
+        if max_age_days is not None and max_age_days < 0:
+            raise ValueError("max_age_days must be >= 0.")
+        if max_entries is not None and max_entries < 0:
+            raise ValueError("max_entries must be >= 0.")
+
+        with self._conn_factory.read_connection() as conn:
+            total_row = conn.execute("SELECT COUNT(*) FROM llm_evaluation_cache").fetchone()
+            total = int(total_row[0]) if total_row else 0
+            expired = 0
+            if max_age_days is not None:
+                cutoff = (datetime.now(UTC) - timedelta(days=max_age_days)).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+                expired_row = conn.execute(
+                    "SELECT COUNT(*) FROM llm_evaluation_cache WHERE created_at < ?",
+                    (cutoff,),
+                ).fetchone()
+                expired = int(expired_row[0]) if expired_row else 0
+            remaining_after_age = max(0, total - expired)
+            overflow = max(0, remaining_after_age - max_entries) if max_entries is not None else 0
+            return expired + overflow
