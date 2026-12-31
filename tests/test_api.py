@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from ats_platform.ai.scoring_engine import HybridEvaluationResult
 from ats_platform.api import server, workers
+from ats_platform.core import config as ats_config
 from ats_platform.core.db import DatabaseManager
 from ats_platform.core.schemas import JobRecord, JobStatus, PipelineStage, WorkModality
 from ats_platform.latex.generator import ApplicationArtifacts
@@ -277,3 +279,52 @@ def test_worker_endpoints_validation_and_mocked_sweep(
     assert client.get("/api/status").json()["workers"]["sweep_expired"]["status"] == "COMPLETED"
     stop = client.post("/api/workers/sweep_expired/stop")
     assert stop.status_code == 200
+
+
+def test_importing_server_does_not_initialize_db_until_lifespan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lazy_db_path = tmp_path / "lazy_lifespan.db"
+    init_calls: list[Path | str | None] = []
+    ensure_calls: list[bool] = []
+    orig_init = DatabaseManager.__init__
+    orig_ensure = ats_config.ensure_runtime_directories
+
+    def _spy_init(self: DatabaseManager, db_path: Path | str | None = None) -> None:
+        init_calls.append(db_path)
+        target = lazy_db_path if db_path is None else Path(db_path)
+        orig_init(self, target)
+
+    monkeypatch.setattr(DatabaseManager, "__init__", _spy_init)
+    monkeypatch.setattr(
+        ats_config,
+        "ensure_runtime_directories",
+        lambda: ensure_calls.append(True),
+    )
+
+    reloaded = importlib.reload(server)
+    try:
+        assert init_calls == []
+        assert ensure_calls == []
+        assert not lazy_db_path.exists()
+        assert getattr(reloaded.app.state, "db", None) is None
+
+        explicit_app = reloaded.create_app()
+        assert init_calls == []
+        assert ensure_calls == []
+        assert not lazy_db_path.exists()
+
+        with TestClient(reloaded.app) as client:
+            assert len(init_calls) == 1
+            assert len(ensure_calls) == 1
+            assert lazy_db_path.is_file()
+            assert getattr(reloaded.app.state, "db", None) is not None
+            assert client.get("/api/kpis").status_code == 200
+
+        client_no_lifespan = TestClient(explicit_app)
+        assert len(init_calls) == 1
+        assert client_no_lifespan.get("/api/kpis").status_code == 200
+        assert len(init_calls) == 2
+    finally:
+        reloaded.ensure_runtime_directories = orig_ensure

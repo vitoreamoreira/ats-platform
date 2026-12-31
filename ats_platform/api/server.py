@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -234,16 +236,47 @@ class ReevaluateRequest(BaseModel):
 
 
 def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = False) -> FastAPI:
-    ensure_runtime_directories()
-    db = db_manager or DatabaseManager()
     broadcaster = SSEBroadcaster()
-    worker_manager = WorkerManager(db=db, broadcaster=broadcaster)
+    init_lock = threading.Lock()
+    db_ref: DatabaseManager | None = db_manager
+    worker_ref: WorkerManager | None = (
+        WorkerManager(db=db_manager, broadcaster=broadcaster) if db_manager is not None else None
+    )
+
+    def _get_runtime() -> tuple[DatabaseManager, WorkerManager]:
+        nonlocal db_ref, worker_ref
+        if db_ref is not None and worker_ref is not None:
+            return db_ref, worker_ref
+        with init_lock:
+            if db_ref is None:
+                ensure_runtime_directories()
+                db_ref = DatabaseManager()
+            if worker_ref is None:
+                worker_ref = WorkerManager(db=db_ref, broadcaster=broadcaster)
+            app.state.db = db_ref
+            app.state.worker_manager = worker_ref
+            return db_ref, worker_ref
+
+    def _get_db() -> DatabaseManager:
+        return _get_runtime()[0]
+
+    def _get_worker_manager() -> WorkerManager:
+        return _get_runtime()[1]
+
+    @asynccontextmanager
+    async def lifespan(_fastapi_app: FastAPI) -> AsyncIterator[None]:
+        _get_runtime()
+        yield
 
     app = FastAPI(
         title="Autonomous ATS Platform v2.0",
         version="2.0.0",
         description="Local-first recruitment intelligence and 1-page LaTeX CV Control Center.",
+        lifespan=lifespan,
     )
+    if db_ref is not None and worker_ref is not None:
+        app.state.db = db_ref
+        app.state.worker_manager = worker_ref
 
     app.add_middleware(
         CORSMiddleware,
@@ -308,6 +341,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
 
     @app.get("/api/status")
     def get_status() -> dict[str, Any]:
+        db, worker_manager = _get_runtime()
         kpis = db.get_dashboard_kpis()
         gemini_configured = bool(GEMINI_API_KEY and GEMINI_API_KEY != "your_gemini_api_key_here")
         ollama_online, ollama_model_ok = get_cached_ollama_status(model=OLLAMA_MODEL)
@@ -331,7 +365,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
 
     @app.get("/api/kpis", response_model=DashboardKPIs)
     def get_kpis() -> DashboardKPIs:
-        return db.get_dashboard_kpis()
+        return _get_db().get_dashboard_kpis()
 
     @app.get("/api/jobs", response_model=PaginatedJobsResponse)
     def list_jobs(
@@ -349,7 +383,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
         page_size: int = Query(default=25, ge=1, le=100),
         include_kpis: bool = Query(default=False),
     ) -> PaginatedJobsResponse:
-        return db.query_jobs_paginated(
+        return _get_db().query_jobs_paginated(
             tab=tab,
             search=search,
             min_score=min_score,
@@ -367,13 +401,14 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
 
     @app.get("/api/job/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:
-        job = db.get_job_by_id(job_id)
+        job = _get_db().get_job_by_id(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
         return job.model_dump()
 
     @app.post("/api/job/{job_id}/update")
     def update_job(job_id: str, payload: JobUpdateRequest) -> dict[str, Any]:
+        db = _get_db()
         updates = payload.model_dump(exclude_none=True)
         updated = db.update_job(job_id, updates)
         if updated is None:
@@ -386,6 +421,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
 
     @app.post("/api/job/{job_id}/archive")
     def archive_job(job_id: str, payload: JobArchiveRequest) -> dict[str, Any]:
+        db = _get_db()
         existing = db.get_job_by_id(job_id)
         if existing is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
@@ -408,6 +444,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
 
     @app.post("/api/job/{job_id}/generate_application")
     def generate_application(job_id: str) -> dict[str, Any]:
+        db = _get_db()
         job = db.get_job_by_id(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
@@ -443,7 +480,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
                 status_code=400,
                 detail="Invalid document type. Expected 'cv' or 'cover_letter'.",
             )
-        job = db.get_job_by_id(job_id)
+        job = _get_db().get_job_by_id(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
         target = job.cv_path if doc_type == "cv" else job.cover_letter_path
@@ -454,6 +491,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
 
     @app.post("/api/job/{job_id}/reextract")
     def reextract_job(job_id: str) -> dict[str, Any]:
+        db = _get_db()
         job = db.get_job_by_id(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
@@ -470,6 +508,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
 
     @app.post("/api/job/{job_id}/revaluate")
     def revaluate_job(job_id: str, payload: ReevaluateRequest | None = None) -> dict[str, Any]:
+        db = _get_db()
         job = db.get_job_by_id(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
@@ -512,6 +551,7 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
 
     @app.post("/api/job/{job_id}/interview_prep")
     def interview_prep(job_id: str) -> dict[str, Any]:
+        db = _get_db()
         job = db.get_job_by_id(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
@@ -527,14 +567,14 @@ def create_app(db_manager: DatabaseManager | None = None, demo_mode: bool = Fals
     def start_worker(action: str, limit: int = Query(default=30, ge=1, le=500)) -> dict[str, Any]:
         if action not in VALID_WORKER_ACTIONS:
             raise HTTPException(status_code=400, detail=f"Invalid worker action '{action}'.")
-        started, state = worker_manager.start_worker(action, limit=limit)
+        started, state = _get_worker_manager().start_worker(action, limit=limit)
         return {"started": started, "worker": state}
 
     @app.post("/api/workers/{action}/stop")
     def stop_worker(action: str) -> dict[str, Any]:
         if action not in VALID_WORKER_ACTIONS:
             raise HTTPException(status_code=400, detail=f"Invalid worker action '{action}'.")
-        state = worker_manager.stop_worker(action)
+        state = _get_worker_manager().stop_worker(action)
         return {"worker": state}
 
     @app.get("/api/events/stream")
