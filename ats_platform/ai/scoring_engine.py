@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 from ats_platform.core.config import (
     GEMINI_MODEL,
     OLLAMA_MODEL,
+    get_gemini_max_calls_per_run,
     get_gemini_min_local_score,
     get_logger,
     is_gemini_search_grounding_enabled,
@@ -30,6 +32,7 @@ from ats_platform.core.text_cleaner import (
 from ats_platform.domain.rules import DomainGateEvaluation, evaluate_domain_gates
 
 if TYPE_CHECKING:
+    from ats_platform.ai.gemini_evaluator import GeminiUsageMetadata
     from ats_platform.core.db import DatabaseManager
 
 logger = get_logger("ats_platform.scoring")
@@ -465,6 +468,80 @@ def apply_evaluation_to_job(
     return job.resolve_lifecycle_state()
 
 
+@dataclass
+class GeminiRunBudget:
+    """Thread-safe per-run budget cap and token telemetry tracker for Gemini Layer 3 calls."""
+
+    max_calls: int
+    calls_made: int = 0
+    cache_hits: int = 0
+    fallback_count: int = 0
+    prompt_tokens: int = 0
+    candidates_tokens: int = 0
+    total_tokens: int = 0
+    _lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        self.max_calls = max(0, int(self.max_calls))
+
+    @classmethod
+    def from_criteria(cls, criteria: dict[str, Any] | None = None) -> GeminiRunBudget:
+        return cls(max_calls=get_gemini_max_calls_per_run(criteria))
+
+    @property
+    def remaining(self) -> int:
+        with self._lock:
+            return max(0, self.max_calls - self.calls_made)
+
+    @property
+    def exhausted(self) -> bool:
+        with self._lock:
+            return self.calls_made >= self.max_calls
+
+    def try_acquire(self) -> bool:
+        """Reserve one Gemini API call slot if under cap; otherwise count a fallback."""
+        with self._lock:
+            if self.calls_made < self.max_calls:
+                self.calls_made += 1
+                return True
+            self.fallback_count += 1
+            return False
+
+    def record_cache_hit(self) -> None:
+        with self._lock:
+            self.cache_hits += 1
+
+    def record_usage(self, usage: GeminiUsageMetadata | dict[str, int] | None) -> None:
+        if usage is None:
+            return
+        if isinstance(usage, dict):
+            prompt = max(0, int(usage.get("prompt_token_count", 0)))
+            candidates = max(0, int(usage.get("candidates_token_count", 0)))
+            total = max(0, int(usage.get("total_token_count", prompt + candidates)))
+        else:
+            prompt = max(0, int(usage.prompt_token_count))
+            candidates = max(0, int(usage.candidates_token_count))
+            total = max(0, int(usage.total_token_count))
+        with self._lock:
+            self.prompt_tokens += prompt
+            self.candidates_tokens += candidates
+            self.total_tokens += total
+
+    def summary(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "max_calls": self.max_calls,
+                "calls_made": self.calls_made,
+                "cache_hits": self.cache_hits,
+                "fallback_count": self.fallback_count,
+                "prompt_tokens": self.prompt_tokens,
+                "candidates_tokens": self.candidates_tokens,
+                "total_tokens": self.total_tokens,
+            }
+
+
 @dataclass(slots=True)
 class HybridEvaluationResult:
     """Outcome summary returned by the 3-layer hybrid evaluation funnel (ADR-001)."""
@@ -474,6 +551,32 @@ class HybridEvaluationResult:
     used_cache: bool = False
     cache_evaluator: str = ""
     fallback_reason: str = ""
+    gemini_usage: dict[str, int] | None = None
+
+
+def get_valid_cached_extraction(
+    db: DatabaseManager | None,
+    job: JobRecord,
+    evaluator: str,
+    model_name: str,
+) -> LLMJobExtraction | None:
+    """Return a validated cached LLMJobExtraction if present in SQLite, else None."""
+    if db is None:
+        return None
+    desc_hash = compute_description_hash(job.title, job.company, job.description)
+    cached_payload = db.get_cached_llm_evaluation(desc_hash, evaluator, model_name)
+    if cached_payload is None:
+        return None
+    try:
+        return LLMJobExtraction.model_validate(cached_payload)
+    except ValidationError as exc:
+        logger.warning(
+            "Invalid cached LLM payload for %s/%s (%s); recomputing.",
+            evaluator,
+            model_name,
+            exc,
+        )
+        return None
 
 
 def get_or_compute_cached_extraction(
@@ -485,22 +588,14 @@ def get_or_compute_cached_extraction(
     force: bool = False,
 ) -> tuple[LLMJobExtraction, bool]:
     """Return `(extraction, cache_hit)` using the SQLite description-hash cache unless `force=True`."""
-    desc_hash = compute_description_hash(job.title, job.company, job.description)
-    if db is not None and not force:
-        cached_payload = db.get_cached_llm_evaluation(desc_hash, evaluator, model_name)
-        if cached_payload is not None:
-            try:
-                return LLMJobExtraction.model_validate(cached_payload), True
-            except ValidationError as exc:
-                logger.warning(
-                    "Invalid cached LLM payload for %s/%s (%s); recomputing.",
-                    evaluator,
-                    model_name,
-                    exc,
-                )
+    if not force:
+        cached = get_valid_cached_extraction(db, job, evaluator, model_name)
+        if cached is not None:
+            return cached, True
 
     extraction = extractor_fn()
     if db is not None:
+        desc_hash = compute_description_hash(job.title, job.company, job.description)
         db.store_cached_llm_evaluation(
             desc_hash,
             evaluator,
@@ -523,13 +618,14 @@ def evaluate_job_hybrid(
     ollama_model: str | None = None,
     gemini_model: str | None = None,
     enable_search_grounding: bool | None = None,
+    gemini_budget: GeminiRunBudget | None = None,
 ) -> HybridEvaluationResult:
     """
     Execute the 3-layer hybrid evaluation funnel (ADR-001):
     - Layer 1: Deterministic hard domain, seniority, language, and geography rules.
     - Layer 2: Local semantic matching + local Ollama structured extraction (cached).
     - Layer 3: Cloud Gemini structured extraction (+ optional Search Grounding, cached)
-      only when API key is configured and local score >= threshold.
+      only when API key is configured, local score >= threshold, and per-run budget allows.
     """
     max_years = float(criteria.get("max_experience_years", 3.0))
     gate_eval = evaluate_domain_gates(job, max_experience_years=max_years)
@@ -615,21 +711,77 @@ def evaluate_job_hybrid(
             fallback_reason="; ".join(fallback_reasons),
         )
 
-    try:
-        cloud_extraction, cloud_used_cache = get_or_compute_cached_extraction(
-            job=local_job,
-            evaluator="gemini",
-            model_name=resolved_gemini_model,
-            extractor_fn=lambda: gemini_evaluator.extract_job_facts_gemini(
-                local_job,
-                profile,
-                api_key=effective_key,
-                model=resolved_gemini_model,
-                enable_search_grounding=grounding,
-            ),
-            db=db,
-            force=force,
+    if not force:
+        cached_cloud = get_valid_cached_extraction(db, local_job, "gemini", resolved_gemini_model)
+        if cached_cloud is not None:
+            if gemini_budget is not None:
+                gemini_budget.record_cache_hit()
+            cloud_job = apply_evaluation_to_job(
+                job=local_job.model_copy(deep=True),
+                profile=profile,
+                criteria=criteria,
+                extraction=cached_cloud,
+                semantic_similarity=sim,
+                ai_model_name=f"Gemini ({resolved_gemini_model})",
+                evaluated_by_llm=True,
+                evaluated_by_cloud=True,
+            )
+            return HybridEvaluationResult(
+                job=cloud_job,
+                layer_reached=3,
+                used_cache=True,
+                cache_evaluator="gemini",
+            )
+
+    if gemini_budget is not None:
+        allowed = gemini_budget.try_acquire()
+        calls_made = gemini_budget.calls_made
+        max_calls = gemini_budget.max_calls
+    else:
+        max_calls = get_gemini_max_calls_per_run(criteria)
+        calls_made = 0
+        allowed = max_calls > 0
+
+    if not allowed:
+        logger.warning(
+            "Gemini per-run budget cap reached; falling back to Layer 2 local evaluation | "
+            "job_id=%s calls_made=%d max_calls=%d",
+            job.id,
+            calls_made,
+            max_calls,
         )
+        fallback_reasons.append(f"gemini_budget_cap_reached ({calls_made}/{max_calls})")
+        return HybridEvaluationResult(
+            job=local_job,
+            layer_reached=2,
+            used_cache=local_used_cache,
+            cache_evaluator="ollama" if local_used_cache else "",
+            fallback_reason="; ".join(fallback_reasons),
+        )
+
+    try:
+        gemini_evaluator.clear_last_gemini_usage()
+        cloud_extraction = gemini_evaluator.extract_job_facts_gemini(
+            local_job,
+            profile,
+            api_key=effective_key,
+            model=resolved_gemini_model,
+            enable_search_grounding=grounding,
+        )
+        usage = gemini_evaluator.consume_last_gemini_usage()
+        usage_dict = usage.to_dict() if usage is not None else None
+        if usage is not None and gemini_budget is not None:
+            gemini_budget.record_usage(usage)
+        if db is not None:
+            desc_hash = compute_description_hash(
+                local_job.title, local_job.company, local_job.description
+            )
+            db.store_cached_llm_evaluation(
+                desc_hash,
+                "gemini",
+                resolved_gemini_model,
+                cloud_extraction.model_dump(mode="json"),
+            )
         cloud_job = apply_evaluation_to_job(
             job=local_job.model_copy(deep=True),
             profile=profile,
@@ -643,8 +795,9 @@ def evaluate_job_hybrid(
         return HybridEvaluationResult(
             job=cloud_job,
             layer_reached=3,
-            used_cache=cloud_used_cache,
-            cache_evaluator="gemini" if cloud_used_cache else "",
+            used_cache=False,
+            cache_evaluator="",
+            gemini_usage=usage_dict,
         )
     except Exception as exc:
         logger.warning(
@@ -660,3 +813,53 @@ def evaluate_job_hybrid(
             cache_evaluator="ollama" if local_used_cache else "",
             fallback_reason="; ".join(fallback_reasons),
         )
+
+
+def evaluate_jobs_hybrid(
+    jobs: Sequence[JobRecord],
+    profile: dict[str, Any],
+    criteria: dict[str, Any],
+    *,
+    db: DatabaseManager | None = None,
+    force: bool = False,
+    allow_ollama: bool = True,
+    allow_gemini: bool = True,
+    gemini_api_key: str | None = None,
+    ollama_model: str | None = None,
+    gemini_model: str | None = None,
+    enable_search_grounding: bool | None = None,
+    gemini_budget: GeminiRunBudget | None = None,
+) -> tuple[list[HybridEvaluationResult], GeminiRunBudget]:
+    """Run `evaluate_job_hybrid` across a batch while enforcing one shared Gemini call budget."""
+    budget = gemini_budget if gemini_budget is not None else GeminiRunBudget.from_criteria(criteria)
+    results: list[HybridEvaluationResult] = []
+    for job in jobs:
+        results.append(
+            evaluate_job_hybrid(
+                job,
+                profile,
+                criteria,
+                db=db,
+                force=force,
+                allow_ollama=allow_ollama,
+                allow_gemini=allow_gemini,
+                gemini_api_key=gemini_api_key,
+                ollama_model=ollama_model,
+                gemini_model=gemini_model,
+                enable_search_grounding=enable_search_grounding,
+                gemini_budget=budget,
+            )
+        )
+    if budget.calls_made or budget.cache_hits or budget.fallback_count:
+        logger.info(
+            "Hybrid batch Gemini telemetry | calls=%d/%d cache_hits=%d fallbacks=%d "
+            "prompt_tokens=%d candidates_tokens=%d total_tokens=%d",
+            budget.calls_made,
+            budget.max_calls,
+            budget.cache_hits,
+            budget.fallback_count,
+            budget.prompt_tokens,
+            budget.candidates_tokens,
+            budget.total_tokens,
+        )
+    return results, budget

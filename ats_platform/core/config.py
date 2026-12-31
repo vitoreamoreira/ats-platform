@@ -327,3 +327,23 @@ def is_gemini_search_grounding_enabled(criteria: dict[str, Any] | None = None) -
     if criteria is not None:
         return bool(criteria.get("gemini_enable_search_grounding", False))
     return False
+
+
+def get_gemini_max_calls_per_run(criteria: dict[str, Any] | None = None) -> int:
+    """Resolve the maximum number of live Gemini API calls allowed per batch run."""
+    env_raw = os.environ.get("GEMINI_MAX_CALLS_PER_RUN", "").strip()
+    if env_raw:
+        try:
+            return max(0, int(env_raw))
+        except ValueError:
+            pass
+    if criteria is not None:
+        raw_val = criteria.get("gemini_max_calls_per_run")
+        if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+            return max(0, int(raw_val))
+        if isinstance(raw_val, str) and raw_val.strip():
+            try:
+                return max(0, int(raw_val.strip()))
+            except ValueError:
+                pass
+    return 25
